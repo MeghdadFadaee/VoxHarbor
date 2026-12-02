@@ -1,6 +1,6 @@
 # Workspace and connection storage
 
-The destinations page opens after sign-in. The console shows the current and recently visited rooms, participant playback controls, conversation scopes and a separate voice panel. The full searchable hierarchy and room previews have a dedicated Channels page. Connection editing, private conversations, identity, presence, diagnostics and audio each have a separate page. There are no demonstration people/messages in the product. The default appearance follows the dark console design, with an explicitly saved light theme still supported. See [design implementation](DESIGN_IMPLEMENTATION.md).
+Connections opens after sign-in. Each saved server has direct Connect and Edit actions. The console shows the current and recently visited rooms, channel and server chat, and a participant roster with playback controls. The Channels page pairs a searchable server hierarchy with a room preview. On phones the directory is scrollable and choosing a channel brings its preview into view. The workspace menu provides navigation and the voice dock shows connection and transmission state across pages. Connection editing, direct messages, identity, presence, diagnostics and audio each have a separate page. A light theme is available in Account settings.
 
 ## Backend-owned connections
 

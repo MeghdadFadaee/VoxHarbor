@@ -9,16 +9,12 @@ let activeSpeakers = new Set(); const messages = []; const drafts = new Map(); l
 let page = 'connections', editorDirty = false, routeGeneration = 0, signedIn = false;
 let theme = 'system'; const themes = ['system', 'light', 'dark'];
 const pageCopy = { connections: 'Connections', connection: 'Connection settings', identity: 'TeamSpeak identity', console: 'Current room', channels: 'Channels', conversation: 'Direct messages', audio: 'Audio settings', profile: 'Account settings', diagnostics: 'Diagnostics' };
-const phoneLayout = matchMedia('(max-width: 760px)');
+const phoneLayout = matchMedia('(max-width: 780px)');
 function setMenu(open) {
   $('workspace-toggle').setAttribute('aria-expanded', String(open));
   $('lab').classList.toggle('menu-open', open);
 }
-function layoutChannels() {
-  const target = phoneLayout.matches && page === 'channels' ? $('phone-channel-slot') : $('sidebar-channel-slot');
-  if ($('channel-list-panel').parentElement !== target) target.append($('channel-list-panel'));
-}
-phoneLayout.addEventListener('change', layoutChannels);
+phoneLayout.addEventListener('change', () => setMenu(false));
 $('workspace-toggle').addEventListener('click', () => setMenu($('workspace-toggle').getAttribute('aria-expanded') !== 'true'));
 $('lab').addEventListener('keydown', event => {
   if (event.key === 'Escape' && phoneLayout.matches && $('lab').classList.contains('menu-open') && !event.target.closest('dialog')) {
@@ -57,7 +53,6 @@ async function navigate(next, { replace = false, fromHistory = false, force = fa
   }
   page = next;
   setMenu(false);
-  layoutChannels();
   if (page === 'conversation' && privatePeer && connected && $('chat-scope').querySelector('option[value=private]')) $('chat-scope').value = 'private';
   if (page === 'console' && scope() === 'private') { $('chat-scope').value = 'channel'; renderMessages(); }
   for (const section of document.querySelectorAll('section[data-page]:not(#lab)')) section.hidden = section.dataset.page !== page;
@@ -78,8 +73,8 @@ function applyConnection(connection) {
   clearEditorSecrets();
   $('ts3-host').value = connection?.host || ''; $('ts3-port').value = String(connection?.port || 9987); $('ts3-nickname').value = connection?.nickname || preferences?.nickname || '';
   $('ts3-channel').value = connection?.channelId ? String(connection.channelId) : '';
-  $('ts3-password').placeholder = connection?.hasPassword ? 'Saved on backend; leave blank to keep' : 'Optional';
-  $('ts3-channel-password').placeholder = connection?.hasChannelPassword ? 'Saved on backend; leave blank to keep' : 'Optional';
+  $('ts3-password').placeholder = connection?.hasPassword ? 'Saved · leave blank to keep' : 'Optional';
+  $('ts3-channel-password').placeholder = connection?.hasChannelPassword ? 'Saved · leave blank to keep' : 'Optional';
 }
 function populateEditor(connection) {
   selectedBookmark = connection?.id;
@@ -110,7 +105,6 @@ async function startConnection(connection, passwords = {}, { reopen = true } = {
   if (preferenceBusy) { $('notice').textContent = 'Wait for your connection edits to finish saving.'; return; }
   if (!await navigate('console') || epoch !== workspaceEpoch || connectionAvailability() !== 'ready') return;
   activeServer = { ...connection, bookmarkId };
-  $('server-name').textContent = connection.name || connection.host;
   void connectTo(activeServer, passwords);
 }
 function isActiveServer(connection, bookmarkId) {
@@ -122,10 +116,18 @@ function destinationRow(connection, { bookmark = false } = {}) {
   const name = connection.name || `${connection.host}:${connection.port}`;
   const active = isActiveServer(connection, bookmark ? connection.id : undefined);
   const row = node('article', undefined, 'destination-row');
+  row.classList.toggle('active-destination', active);
   const info = node('div', undefined, 'destination-info');
-  info.append(node('h2', name), node('p', `${bookmark ? `${connection.host}:${connection.port} · ` : 'Last used · '}${connection.nickname}`, 'hint'));
+  const heading = node('div', undefined, 'destination-heading');
+  heading.append(node('h3', name));
+  if (active) heading.append(node('span', 'Current session', 'session-label'));
+  const details = node('p', undefined, 'destination-meta');
+  if (bookmark) details.append(node('span', `${connection.host}:${connection.port}`, 'server-address'));
+  details.append(node('span', connection.nickname));
+  info.append(heading, details);
   const actions = node('div', undefined, 'row');
   const connect = node('button', active ? 'Open room' : bookmark ? 'Connect' : 'Reconnect', 'secondary');
+  connect.append(icon('arrow'));
   connect.disabled = !active && connectionAvailability() === 'saving';
   connect.setAttribute('aria-label', `${active ? 'Open room for' : 'Connect to'} ${name}`);
   connect.addEventListener('click', () => void startConnection(connection));
@@ -136,7 +138,9 @@ function destinationRow(connection, { bookmark = false } = {}) {
     edit.addEventListener('click', () => void editConnection(connection));
     actions.append(edit);
   }
-  row.append(info, actions);
+  const mark = node('span', serverInitials(connection), 'server-mark');
+  mark.setAttribute('aria-hidden', 'true');
+  row.append(mark, info, actions);
   return row;
 }
 function renderBookmarks() {
@@ -152,8 +156,7 @@ function renderBookmarks() {
     const bookmarkId = bookmarks.includes(connection) ? connection.id : undefined;
     const active = isActiveServer(connection, bookmarkId);
     const name = connection.name || `${connection.host}:${connection.port}`;
-    const initials = connection.name ? connection.name.split(/\s+/).slice(0, 2).map(word => [...word][0]).join('') : connection.host.slice(0, 2);
-    const button = node('button', initials.toUpperCase(), 'rail-button');
+    const button = node('button', serverInitials(connection), 'rail-button');
     button.dataset.serverKey = bookmarkId ? `bookmark:${bookmarkId}` : 'last';
     button.title = name;
     button.setAttribute('aria-label', `${active ? 'Open room for' : 'Connect to'} ${name}`);
@@ -165,13 +168,16 @@ function renderBookmarks() {
   $('server-list').replaceChildren(rail);
   if (focused) [...$('server-list').children].find(button => button.dataset.serverKey === focused)?.focus({ preventScroll: true });
   const rows = bookmarks.map(connection => destinationRow(connection, { bookmark: true }));
-  if (!rows.length && !recent) {
-    const empty = node('div', undefined, 'destinations-empty settings-surface');
-    empty.append(node('h2', 'No saved servers'), node('p', 'Add a TeamSpeak server to make it available in your server list.', 'hint'));
+  if (!rows.length) {
+    const empty = node('div', undefined, 'destinations-empty');
+    const mark = node('span', undefined, 'room-mark');
+    mark.append(icon('servers'));
+    empty.append(mark, node('h3', 'No saved servers'), node('p', 'Add a server to keep it in your workspace for next time.', 'hint'));
     rows.push(empty);
   }
+  $('saved-count').textContent = String(bookmarks.length);
   $('bookmarks').replaceChildren(...rows);
-  $('recent-connection').hidden = !recent;
+  $('recent-section').hidden = !recent;
   $('recent-connection').replaceChildren(...(recent ? [destinationRow(recent)] : []));
   $('workspace-loading').hidden = true;
 }
@@ -190,7 +196,7 @@ export async function loadWorkspace(token) {
 export function resetWorkspace() {
   ++workspaceEpoch; signedIn = false; preferences = undefined; workspaceCsrf = undefined; selectedBookmark = undefined; preferenceBusy = false; editorDirty = false;
   document.querySelector('.editor-fields').disabled = false;
-  clearEditorSecrets(); activeServer = undefined; $('server-list').replaceChildren(); $('connection-form').reset(); $('profile-nickname').value = ''; $('bookmarks').replaceChildren(); $('workspace-loading').hidden = false; $('workspace-loading').textContent = 'Loading your connections…'; $('recent-connection').hidden = true; $('recent-connection').replaceChildren();
+  clearEditorSecrets(); activeServer = undefined; $('server-list').replaceChildren(); $('connection-form').reset(); $('profile-nickname').value = ''; $('bookmarks').replaceChildren(); $('saved-count').textContent = ''; $('workspace-loading').hidden = false; $('workspace-loading').textContent = 'Loading your connections…'; $('recent-section').hidden = true; $('recent-connection').replaceChildren();
   $('editor-status').textContent = ''; $('preferences-status').textContent = '';
   if (confirmResolve) finishConfirm(false); history.replaceState(null, '', '#connections');
 }
@@ -203,6 +209,26 @@ async function savePreferences(value) {
 window.addEventListener('voxharbor-connection-saved', ({ detail }) => { if (!workspaceCsrf) return; preferences = detail; renderBookmarks(); });
 window.addEventListener('voxharbor-capabilities', renderBookmarks);
 function node(tag, text, className) { const element = document.createElement(tag); if (text !== undefined) element.textContent = text; if (className) element.className = className; return element; }
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+function initials(name) {
+  return name.trim().split(/\s+/, 2).map(word => [...word][0]).join('').toUpperCase() || '—';
+}
+function serverInitials(connection) {
+  return connection.name ? initials(connection.name) : connection.host.slice(0, 2).toUpperCase();
+}
+function avatar(name) {
+  const mark = node('span', initials(name), 'initials');
+  mark.setAttribute('aria-hidden', 'true');
+  return mark;
+}
 function scope() { return $('chat-scope').value; }
 function own() { return state?.participants.find(client => client.id === state.ownClientId); }
 function scopeKey(message) { return message.target === 'private' || message.target === 'poke' ? `private:${message.peerUid || (message.peerId ?? message.clientId)}` : message.target === 'channel' ? `channel:${message.channelId}` : 'server'; }
@@ -219,13 +245,18 @@ function renderMessages() {
   for (const message of (page === 'conversation' && scope() !== 'private' ? [] : messages.filter(message => scopeKey(message) === activeKey()))) {
     const row = node('li', undefined, `message${message.outgoing ? ' own-message' : ''}`);
     row.dataset.message = String(message.id);
+    const body = node('div', undefined, 'message-content');
     const heading = node('div', undefined, 'message-heading');
-    heading.append(node('strong', message.name), node('time', new Date(message.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
-    row.append(heading, node('p', message.message)); fragment.append(row);
+    const date = new Date(message.at);
+    const time = node('time', date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    time.dateTime = date.toISOString();
+    heading.append(node('strong', message.name), time);
+    body.append(heading, node('p', message.message));
+    row.append(avatar(message.name), body); fragment.append(row);
   }
   list.replaceChildren(fragment);
   $('chat-empty').hidden = list.children.length > 0;
-  $('chat-empty').textContent = page === 'conversation' && scope() !== 'private' ? 'Choose a participant to start a conversation.' : !connected && !list.children.length ? 'Connect to a server to send messages.' : 'No messages yet.';
+  $('chat-empty-label').textContent = page === 'conversation' && scope() !== 'private' ? 'Choose a participant to start a conversation.' : !connected ? 'Connect to a server to send messages.' : 'No messages yet.';
   list.scrollTop = pinned ? list.scrollHeight : oldScroll;
   const channel = state?.channels.find(channel => channel.id === own()?.channelId);
   const peer = state?.participants.find(client => client.id === privatePeer && (!privatePeerUid || client.uid === privatePeerUid));
@@ -255,6 +286,7 @@ function openPrivate(client) {
 }
 
 function emptyRoom() {
+  $('voice-room-name').textContent = 'No room joined';
   $('selected-channel-name').textContent = 'Current room';
   $('channel-context').textContent = '';
   $('selected-channel-topic').textContent = '';
@@ -269,6 +301,7 @@ function renderChannel() {
   if (!channel) { emptyRoom(); return; }
   const peers = state.participants.filter(client => client.channelId === channel.id && client.id !== state.ownClientId);
   $('selected-channel-name').textContent = channel.name;
+  $('voice-room-name').textContent = channel.name;
   $('selected-channel-topic').textContent = channel.topic || '';
   $('channel-context').textContent = channel.codec === 4 || channel.codec === 5 ? 'Opus voice' : 'Unsupported audio codec';
   $('subscription-toggle').hidden = false; $('subscription-toggle').disabled = !connected;
@@ -279,7 +312,9 @@ function renderChannel() {
     card.classList.toggle('speaking', activeSpeakers.has(client.id));
     const baseStatus = client.awayMessage !== null && client.awayMessage !== undefined ? `Away${client.awayMessage ? ` · ${client.awayMessage}` : ''}` : client.outputMuted ? 'Output muted' : client.inputMuted ? 'Microphone muted' : 'Listening';
     const status = node('span', activeSpeakers.has(client.id) ? 'Speaking' : baseStatus, 'hint'); status.dataset.baseStatus = baseStatus;
-    const info = node('div', undefined, 'member-info'); info.append(node('strong', client.name), status); card.append(info);
+    const header = node('div', undefined, 'member-heading');
+    const info = node('div', undefined, 'member-info'); info.append(node('strong', client.name), status);
+    header.append(avatar(client.name), info); card.append(header);
     const volumeLabel = node('label', 'Volume', 'member-volume');
     const value = Math.round(getParticipantVolume(client.id) * 100);
     const volume = node('input'); volume.type = 'range'; volume.min = '0'; volume.max = '200'; volume.value = String(value); volume.disabled = !connected;
@@ -361,9 +396,9 @@ $('message-form').addEventListener('submit', async event => {
 function renderRooms() {
   const fragment = document.createDocumentFragment();
   for (const channel of recentChannels(state?.channels || [], own()?.channelId, recent)) {
-    const row = node('li'); const button = node('button', channel.name);
+    const row = node('li'); const button = node('button');
     button.setAttribute('aria-current', String(channel.id === own()?.channelId)); button.setAttribute('aria-label', `Preview channel ${channel.name}`);
-    button.append(node('span', String(state.participants.filter(client => client.channelId === channel.id).length), 'room-number'));
+    button.append(icon('wave'), node('span', channel.name, 'room-tab-name'), node('span', String(state.participants.filter(client => client.channelId === channel.id).length), 'count'));
     button.addEventListener('click', () => { selected = channel.id; void navigate('channels'); }); row.append(button); fragment.append(row);
   }
   $('room-tabs').parentElement.hidden = !fragment.childNodes.length;
@@ -374,13 +409,16 @@ function renderBrowser() {
   for (const { channel, depth } of orderChannels(state?.channels || [])) {
     if (!matchesChannel(channel, state.channels, state.participants, query)) continue;
     count++; const row = node('li'); row.dataset.channel = String(channel.id); row.dataset.depth = String(Math.min(depth, 4));
-    const button = node('button', undefined, 'channel-result'); button.setAttribute('aria-label', `Preview ${channel.name}`); button.setAttribute('aria-pressed', String(selected === channel.id));
-    const text = node('div'); text.append(node('strong', channel.name), node('span', channelPath(channel, state.channels) || 'Top-level channel', 'hint'));
+    const button = node('button', undefined, 'channel-result'); button.setAttribute('aria-pressed', String(selected === channel.id));
+    const text = node('div', undefined, 'channel-result-label'); text.append(node('strong', channel.name), node('span', channelPath(channel, state.channels) || 'Top-level channel', 'hint'));
     const people = state.participants.filter(person => person.channelId === channel.id);
     const matching = query.trim() ? people.filter(person => person.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(person => person.name).join(', ') : '';
     if (matching) text.append(node('span', `People: ${matching}`, 'hint'));
     button.classList.toggle('joined-channel', channel.id === own()?.channelId);
-    button.append(text, node('span', `${people.length}${channel.passwordProtected ? ' · Locked' : ''}`, 'channel-occupancy'));
+    const occupancy = node('span', String(people.length), 'channel-occupancy count');
+    occupancy.title = `${people.length} ${people.length === 1 ? 'participant' : 'participants'}`;
+    button.setAttribute('aria-label', `Preview ${channel.name}, ${occupancy.title}${channel.passwordProtected ? ', password required' : ''}`);
+    button.append(icon(channel.passwordProtected ? 'lock' : 'wave'), text, occupancy);
     if (channel.id === own()?.channelId) button.setAttribute('aria-current', 'location');
     button.addEventListener('click', async () => {
       if (page !== 'channels' && !await navigate('channels')) return;
@@ -392,13 +430,26 @@ function renderBrowser() {
   const focus = document.activeElement?.closest('[data-channel]')?.dataset.channel; const scroll = $('ts3-channels').scrollTop;
   $('ts3-channels').replaceChildren(fragment); $('ts3-channels').scrollTop = scroll;
   if (focus) $('ts3-channels').querySelector(`[data-channel="${focus}"] button`)?.focus({ preventScroll: true });
-  $('channel-count').textContent = `${count} / ${state?.channels.length || 0}`; $('tree-empty').hidden = Boolean(state?.channels.length); $('search-empty').hidden = !state || count > 0;
+  $('channel-count').textContent = state?.channels.length ? query.trim() ? `${count} / ${state.channels.length}` : String(state.channels.length) : '';
+  $('tree-empty').hidden = Boolean(state?.channels.length); $('search-empty').hidden = !state?.channels.length || count > 0;
   const channel = state?.channels.find(channel => channel.id === selected);
   $('browse-channel-name').textContent = channel?.name || 'Choose a channel'; $('browse-channel-topic').textContent = channel?.topic || '';
   $('browse-channel-meta').textContent = channel ? `${channelPath(channel, state.channels) || 'Top-level channel'}${channel.passwordProtected ? ' / Password required' : ''}${!connected ? ' / Last received state' : ''}` : 'Select a room to preview its participants.';
-  const people = document.createDocumentFragment();
-  for (const person of state?.participants.filter(person => person.channelId === selected) || []) { const item = node('li', person.name); if (person.id !== state.ownClientId) { const message = node('button', 'Message', 'quiet'); message.disabled = !connected; message.addEventListener('click', () => openPrivate(person)); item.append(message); } people.append(item); }
-  $('browse-participants').replaceChildren(people);
+  const people = state?.participants.filter(person => person.channelId === selected) || [];
+  $('browse-participants').replaceChildren(...people.map(person => {
+    const item = node('li');
+    const label = node('div', undefined, 'preview-person');
+    label.append(avatar(person.name), node('span', person.name));
+    item.append(label);
+    if (person.id !== state.ownClientId) {
+      const message = node('button', 'Message', 'quiet');
+      message.disabled = !connected;
+      message.addEventListener('click', () => openPrivate(person));
+      item.append(message);
+    }
+    return item;
+  }));
+  $('browse-empty').hidden = !channel || people.length > 0;
   $('join-form').hidden = !channel || channel.id === own()?.channelId; $('browse-return').hidden = !channel || channel.id !== own()?.channelId;
   $('join-password').hidden = !channel?.passwordProtected; $('join-password-label').hidden = !channel?.passwordProtected; $('join-password').required = Boolean(channel?.passwordProtected);
   $('join-submit').disabled = !connected;
@@ -410,13 +461,17 @@ function renderThreads() {
   for (const person of peers) { const key = person.uid || String(person.id); if (!threads.has(key)) threads.set(key, person); }
   for (const [key, person] of threads) {
     const current = peers.find(peer => (peer.uid || String(peer.id)) === key);
-    const button = node('button', undefined, 'thread'); button.append(node('strong', person.name), node('span', `${unread.get(key) ? `${unread.get(key)} unread · ` : ''}${current && connected ? 'Available · This session' : 'Disconnected · This session'}`, 'hint'));
+    const button = node('button', undefined, 'thread');
+    const text = node('span', undefined, 'thread-info');
+    text.append(node('strong', person.name), node('span', `${unread.get(key) ? `${unread.get(key)} unread · ` : ''}${current && connected ? 'Available' : 'Disconnected'}`, 'hint'));
+    button.append(avatar(person.name), text);
     button.setAttribute('aria-pressed', String(Boolean(current && privatePeer === current.id))); button.disabled = !current || !connected;
     button.addEventListener('click', () => openPrivate(current)); fragment.append(button);
   }
   if (!fragment.childNodes.length) fragment.append(node('p', 'Connected participants will appear here.', 'hint'));
   $('conversation-threads').replaceChildren(fragment);
   const peer = state?.participants.find(person => person.id === privatePeer && (!privatePeerUid || person.uid === privatePeerUid));
+  $('direct-chat-name').textContent = peer?.name || 'Conversation';
   $('direct-name').textContent = peer?.name || 'Choose someone'; $('direct-status').textContent = peer ? state.channels.find(channel => channel.id === peer.channelId)?.name || 'Connected participant' : 'Choose a participant to start a private conversation.';
   $('direct-volume').disabled = !peer || !connected; $('direct-poke').disabled = !peer || !connected;
   $('direct-volume').value = String(Math.round(getParticipantVolume(peer?.id) * 100)); $('direct-volume-value').textContent = `${$('direct-volume').value}% / Range 0–200%`;
@@ -492,6 +547,8 @@ window.addEventListener('voxharbor-connection', ({ detail }) => {
   $('lab').dataset.connection = detail.state;
   $('connection-badge').textContent = ({connected:'Connected',connecting:'Connecting',retrying:'Reconnecting',stopped:'Offline',offline:'Network offline',failed:'Connection failed',expired:'Signed out'})[detail.state] || detail.state;
   $('connection-badge').dataset.state = detail.state;
+  if (detail.state === 'connecting' && activeServer) $('server-name').textContent = activeServer.name || activeServer.host;
+  if (['stopped', 'expired'].includes(detail.state)) $('server-name').textContent = 'TeamSpeak workspace';
   $('nickname-update').disabled = !connected; $('away-toggle').disabled = !connected;
   if (!connected) { privatePeer = undefined; privatePeerUid = undefined; $('chat-scope').querySelector('option[value="private"]')?.remove(); if (scope() === 'private') $('chat-scope').value = 'channel'; $('message-input').value = ''; }
   if (detail.state === 'stopped') {
@@ -519,7 +576,7 @@ window.addEventListener('voxharbor-reset', () => {
   $('chat-scope').querySelector('option[value="private"]')?.remove(); $('chat-scope').value = 'channel';
   for (const id of ['message-input', 'channel-search', 'join-password', 'away-message', 'poke-message']) $(id).value = '';
   for (const id of ['message-status', 'join-status', 'profile-status']) $(id).textContent = '';
-  $('server-name').textContent = 'VoxHarbor'; $('connection-badge').textContent = 'Offline'; $('lab').dataset.connection = 'stopped';
+  $('server-name').textContent = 'TeamSpeak workspace'; $('connection-badge').textContent = 'Offline'; $('lab').dataset.connection = 'stopped';
   emptyRoom(); renderRooms(); renderBrowser(); renderMessages();
   for (const dialog of document.querySelectorAll('dialog[open]')) if (dialog.id !== 'confirm-dialog') dialog.close();
 });

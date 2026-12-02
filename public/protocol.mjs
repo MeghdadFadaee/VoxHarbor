@@ -50,8 +50,10 @@ function sendCommand(command) {
 function audioButtons() {
   $('voice-listen').disabled = !connected;
   $('voice-mic').disabled = !connected || !audio || audio.outputMuted;
-  $('voice-listen').querySelector('span').textContent = audio && !audio.outputMuted ? 'Stop listening' : 'Enable listening';
-  $('voice-mic').querySelector('span').textContent = audio && !audio.muted ? 'Mute microphone' : 'Enable microphone';
+  const listenLabel = audio && !audio.outputMuted ? 'Stop listening' : 'Enable listening';
+  const micLabel = audio && !audio.muted ? 'Mute microphone' : 'Enable microphone';
+  $('voice-listen').title = $('voice-listen').querySelector('span').textContent = listenLabel;
+  $('voice-mic').title = $('voice-mic').querySelector('span').textContent = micLabel;
   $('voice-ptt').disabled = !audio || audio.muted || !audio.canSend || audio.mode !== 'ptt';
   $('voice-ptt').hidden = $('voice-mode').value !== 'ptt' || !audio || audio.muted;
   $('voice-transmission').hidden = !audio || audio.muted;
@@ -64,7 +66,7 @@ function setupAudio() {
   for (const [clientId, volume] of volumes) audio.volume(clientId, volume);
   audio.addEventListener('error', event => { stopAudio(); $('voice-status').textContent = event.detail; audioButtons(); });
   audio.addEventListener('transmitting', event => {
-    $('voice-transmission').textContent = event.detail.active ? '● Transmitting' : 'Microphone idle';
+    $('voice-transmission').textContent = event.detail.active ? 'Transmitting' : 'Microphone idle';
     $('voice-transmission').classList.toggle('transmitting', event.detail.active);
   });
   audio.addEventListener('speaking', event => {
@@ -168,7 +170,7 @@ export function resetProtocol() {
   $('ts3-password').value = '';
   $('ts3-channel-password').value = '';
   $('ts3-channels').replaceChildren();
-  $('ts3-state-summary').textContent = ''; $('ts3-status').textContent = 'Not connected';
+  $('ts3-state-summary').textContent = ''; $('ts3-status').textContent = '';
   $('identity-status').textContent = 'Loading identity…'; $('native-status').textContent = 'Loading protocol capabilities…';
   window.dispatchEvent(new Event('voxharbor-reset'));
   buttons();
@@ -246,7 +248,7 @@ export async function connectTo({ host, port, nickname, channelId, bookmarkId },
       window.dispatchEvent(new CustomEvent('voxharbor-connection', { detail: { state, delay } }));
       buttons(); audioButtons();
       const messages = {
-        stopped: 'Disconnected. Microphone and listening are off.',
+        stopped: '',
         connecting: status ? `Connection: ${status.replaceAll('_', ' ')}…` : 'Opening authenticated protocol transport…',
         connected: '',
         retrying: `Reconnecting in ${Math.ceil((delay || 0) / 1000)} seconds. Audio will resume according to your reconnect choices.`,

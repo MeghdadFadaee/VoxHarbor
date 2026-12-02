@@ -50,7 +50,7 @@ async function api(path, body) {
 }
 function locked() {
   ++sessionGeneration; registering = false; authMode(); $('auth-status').textContent = ''; $('password').value = ''; $('confirm-password').value = '';
-  resetProtocol(); resetWorkspace(); csrf = undefined; $('account-label').textContent = 'Your account'; $('account-label').setAttribute('aria-label', 'Account settings'); $('own-initials').textContent = '—';
+  resetProtocol(); resetWorkspace(); csrf = undefined; $('account-name').textContent = 'Your account'; $('account-label').setAttribute('aria-label', 'Account settings'); $('own-initials').textContent = '—';
   evidence.events.length = 0; $('events').textContent = 'No connection diagnostics recorded.';
   $('login').hidden = false; $('lab').hidden = true; $('welcome').hidden = false;
   window.scrollTo(0, 0);
@@ -62,7 +62,7 @@ async function loadSession() {
   const generation = sessionGeneration;
   const data = await api('/api/session');
   if (generation !== sessionGeneration) return;
-  csrf = data.csrf; $('account-label').textContent = data.user.username; $('account-label').setAttribute('aria-label', `Account settings for ${data.user.username}`); $('own-initials').textContent = [...data.user.username].slice(0, 2).join('').toUpperCase(); $('profile-account-name').textContent = data.user.username;
+  csrf = data.csrf; $('account-name').textContent = data.user.username; $('account-label').setAttribute('aria-label', `Account settings for ${data.user.username}`); $('own-initials').textContent = [...data.user.username].slice(0, 2).join('').toUpperCase(); $('profile-account-name').textContent = data.user.username;
   $('login').hidden = true; $('lab').hidden = false; $('welcome').hidden = true;
   $('runtime').textContent = `${data.runtime.environment} · ${data.runtime.node} · ${data.runtime.sessionStore}`;
   record('runtime', { node: data.runtime.node, platform: data.runtime.platform, arch: data.runtime.arch, sessionStore: data.runtime.sessionStore });
