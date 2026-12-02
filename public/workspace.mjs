@@ -1,13 +1,31 @@
-import { clientCommand, joinChannel, getParticipantVolume, setParticipantVolume } from './protocol.mjs';
+import { clientCommand, joinChannel, getParticipantVolume, setParticipantVolume, connectTo, connectionAvailability } from './protocol.mjs';
 import { orderChannels } from './channel-order.mjs';
 import { resolvePage, recentChannels, channelPath, matchesChannel, sameDestination } from './workspace-model.mjs';
 const $ = id => document.getElementById(id);
 let selected, state, previousOwnChannel, privatePeer, privatePeerUid, workspaceCsrf, preferences, selectedBookmark;
+let activeServer, serverEpoch = 0;
 let connected = false, connectionActive = false, sequence = 0, sending = false, workspaceEpoch = 0, preferenceBusy = false;
 let activeSpeakers = new Set(); const messages = []; const drafts = new Map(); let draftKey; const threads = new Map(); const unread = new Map(); let recent = [];
 let page = 'connections', editorDirty = false, routeGeneration = 0, signedIn = false;
 let theme = 'system'; const themes = ['system', 'light', 'dark'];
-const pageCopy = { connections: 'CONNECTIONS / SAVED DESTINATIONS', connection: 'CONNECTIONS / EDIT DESTINATION', identity: 'ACCOUNT / TEAMSPEAK IDENTITY', console: 'VOICE CONSOLE', channels: 'WORKSPACE / FIND A CHANNEL', conversation: 'CONVERSATION / PRIVATE', audio: 'AUDIO / PREFERENCES', profile: 'ACCOUNT / PRESENCE', diagnostics: 'CONNECTION / DIAGNOSTICS' };
+const pageCopy = { connections: 'Connections', connection: 'Connection settings', identity: 'TeamSpeak identity', console: 'Current room', channels: 'Channels', conversation: 'Direct messages', audio: 'Audio settings', profile: 'Account settings', diagnostics: 'Diagnostics' };
+const phoneLayout = matchMedia('(max-width: 760px)');
+function setMenu(open) {
+  $('workspace-toggle').setAttribute('aria-expanded', String(open));
+  $('lab').classList.toggle('menu-open', open);
+}
+function layoutChannels() {
+  const target = phoneLayout.matches && page === 'channels' ? $('phone-channel-slot') : $('sidebar-channel-slot');
+  if ($('channel-list-panel').parentElement !== target) target.append($('channel-list-panel'));
+}
+phoneLayout.addEventListener('change', layoutChannels);
+$('workspace-toggle').addEventListener('click', () => setMenu($('workspace-toggle').getAttribute('aria-expanded') !== 'true'));
+$('lab').addEventListener('keydown', event => {
+  if (event.key === 'Escape' && phoneLayout.matches && $('lab').classList.contains('menu-open') && !event.target.closest('dialog')) {
+    setMenu(false);
+    $('workspace-toggle').focus();
+  }
+});
 async function workspaceApi(path, body) {
   const response = await fetch(path, { signal: AbortSignal.timeout(15000), method: body === undefined ? 'GET' : 'POST', ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': workspaceCsrf }, body: JSON.stringify(body) }) });
   if (response.status === 401) window.dispatchEvent(new Event('voxharbor-owner-expired'));
@@ -25,75 +43,137 @@ $('confirm-cancel').addEventListener('click', () => finishConfirm(false));
 $('confirm-dialog').addEventListener('cancel', event => { event.preventDefault(); finishConfirm(false); });
 async function navigate(next, { replace = false, fromHistory = false, force = false } = {}) {
   next = resolvePage('#' + next); const generation = ++routeGeneration;
-  if (!signedIn) return;
-  if (!force && page === 'connection' && next !== page && editorDirty && !await confirmAction('Discard unsaved changes?', 'Your saved connection has not changed. Leave this editor and discard the changes?', 'Discard changes')) {
-    if (fromHistory) history.replaceState(null, '', '#' + page); return;
+  if (!signedIn) return false;
+  if (page === 'connection' && next !== page && document.querySelector('.editor-fields').disabled) {
+    if (fromHistory) history.replaceState(null, '', '#' + page);
+    return false;
   }
-  if (generation !== routeGeneration) return;
-  if (page === 'connection' && next !== page) { clearEditorSecrets(); editorDirty = false; }
+  if (!force && page === 'connection' && next !== page && editorDirty && !await confirmAction('Discard unsaved changes?', 'Your saved connection has not changed. Leave this editor and discard the changes?', 'Discard changes')) {
+    if (fromHistory) history.replaceState(null, '', '#' + page); return false;
+  }
+  if (generation !== routeGeneration || !signedIn) return false;
+  if (page === 'connection' && next !== page) {
+    populateEditor(preferences?.bookmarks.find(item => item.id === selectedBookmark));
+  }
   page = next;
+  setMenu(false);
+  layoutChannels();
   if (page === 'conversation' && privatePeer && connected && $('chat-scope').querySelector('option[value=private]')) $('chat-scope').value = 'private';
   if (page === 'console' && scope() === 'private') { $('chat-scope').value = 'channel'; renderMessages(); }
   for (const section of document.querySelectorAll('section[data-page]:not(#lab)')) section.hidden = section.dataset.page !== page;
   $('lab').dataset.page = page; $('page-breadcrumb').textContent = pageCopy[page];
-  for (const button of document.querySelectorAll('.top-actions [data-route]')) { if (button.dataset.route === page) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); }
+  for (const button of document.querySelectorAll('.top-actions [data-route], .rail-home, #account-label')) { if (button.dataset.route === page) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); }
   (page === 'conversation' ? $('direct-chat-slot') : $('console-chat-slot')).append($('chat-panel'));
-  $('session-ribbon').hidden = !connectionActive || page === 'console';
   if (!fromHistory && location.hash !== '#' + page) history[replace ? 'replaceState' : 'pushState'](null, '', '#' + page);
-  document.title = `VoxHarbor · ${pageCopy[page].split(' / ').at(-1).toLowerCase()}`;
-  document.querySelector('.skip-link').href = page === 'console' ? '#workspace-content' : `#page-${page}`;
+  document.title = `VoxHarbor · ${pageCopy[page]}`;
   const section = document.querySelector(`section[data-page="${page}"]:not(#lab)`); section.id ||= `page-${page}`;
-  window.scrollTo(0, 0); section.querySelector('h1')?.focus({ preventScroll: true });
-  if (page === 'channels') renderBrowser(); if (page === 'conversation') renderMessages();
+  $('workspace-content').scrollTop = 0; section.querySelector('h1')?.focus({ preventScroll: true });
+  if (page === 'channels') renderBrowser(); if (page === 'conversation' || page === 'console') renderMessages();
+  return true;
 }
 window.addEventListener('hashchange', () => void navigate(resolvePage(location.hash), { fromHistory: true }));
 for (const button of document.querySelectorAll('[data-route]')) button.addEventListener('click', event => { event.preventDefault(); void navigate(button.dataset.route); });
-function clearEditorSecrets() { $('ts3-password').value = ''; $('ts3-channel-password').value = ''; $('bookmark-clear-passwords').checked = false; $('connection-clear-passwords').checked = false; }
+function clearEditorSecrets() { $('ts3-password').value = ''; $('ts3-channel-password').value = ''; $('bookmark-clear-passwords').checked = false; }
 function applyConnection(connection) {
-  delete $('settings-dialog').dataset.bookmarkId; clearEditorSecrets();
+  clearEditorSecrets();
   $('ts3-host').value = connection?.host || ''; $('ts3-port').value = String(connection?.port || 9987); $('ts3-nickname').value = connection?.nickname || preferences?.nickname || '';
   $('ts3-channel').value = connection?.channelId ? String(connection.channelId) : '';
   $('ts3-password').placeholder = connection?.hasPassword ? 'Saved on backend; leave blank to keep' : 'Optional';
   $('ts3-channel-password').placeholder = connection?.hasChannelPassword ? 'Saved on backend; leave blank to keep' : 'Optional';
 }
-async function editConnection(connection) {
-  if (page === 'connection' && editorDirty && !await confirmAction('Discard unsaved changes?', 'Open another destination and discard the current edits?', 'Discard changes')) return;
-  selectedBookmark = connection?.id && preferences?.bookmarks.some(item => item.id === connection.id) ? connection.id : undefined;
-  applyConnection(connection); if (selectedBookmark) $('settings-dialog').dataset.bookmarkId = selectedBookmark;
+function populateEditor(connection) {
+  selectedBookmark = connection?.id;
+  applyConnection(connection);
+  $('editor-title').textContent = selectedBookmark ? 'Edit connection' : 'Add server';
   $('bookmark-name').value = connection?.name || ''; $('bookmark-delete').hidden = !selectedBookmark;
   $('bookmark-passwords').checked = true; $('editor-status').textContent = ''; editorDirty = false;
+}
+async function editConnection(connection) {
+  if (preferenceBusy) return;
+  if (page === 'connection' && editorDirty && !await confirmAction('Discard unsaved changes?', 'Open another destination and discard the current edits?', 'Discard changes')) return;
+  populateEditor(connection);
   await navigate('connection');
 }
-async function startConnection(connection, passwords = {}) {
-  if ($('ts3-connect').disabled) { $('notice').textContent = 'Set up your identity before connecting, or wait for the current connection to finish.'; if (!connectionActive) await navigate('identity'); return; }
-  if (connectionActive) return;
-  applyConnection(connection); if (typeof passwords.password === 'string') $('ts3-password').value = passwords.password; if (typeof passwords.channelPassword === 'string') $('ts3-channel-password').value = passwords.channelPassword; $('server-name').textContent = connection.name || connection.host;
-  if (preferences.bookmarks.some(item => item.id === connection.id)) $('settings-dialog').dataset.bookmarkId = connection.id;
-  $('ts3-connect').click(); await navigate('console', { force: true });
+async function startConnection(connection, passwords = {}, { reopen = true } = {}) {
+  const epoch = workspaceEpoch;
+  const bookmarkId = preferences?.bookmarks.find(item => item.id === connection.id)?.id;
+  if (reopen && isActiveServer(connection, bookmarkId)) {
+    await navigate('console');
+    return;
+  }
+  const availability = connectionAvailability();
+  if (availability !== 'ready') {
+    if (availability === 'identity') await navigate('identity');
+    else $('notice').textContent = availability === 'saving' ? 'Wait for the connection settings to finish saving.' : 'Connection service is unavailable or still loading.';
+    return;
+  }
+  if (preferenceBusy) { $('notice').textContent = 'Wait for your connection edits to finish saving.'; return; }
+  if (!await navigate('console') || epoch !== workspaceEpoch || connectionAvailability() !== 'ready') return;
+  activeServer = { ...connection, bookmarkId };
+  $('server-name').textContent = connection.name || connection.host;
+  void connectTo(activeServer, passwords);
+}
+function isActiveServer(connection, bookmarkId) {
+  if (!connectionActive || !sameDestination(activeServer, connection)) return false;
+  if (bookmarkId) return bookmarkId === activeServer.bookmarkId;
+  return !preferences?.bookmarks.some(item => item.id === activeServer.bookmarkId && sameDestination(item, activeServer));
+}
+function destinationRow(connection, { bookmark = false } = {}) {
+  const name = connection.name || `${connection.host}:${connection.port}`;
+  const active = isActiveServer(connection, bookmark ? connection.id : undefined);
+  const row = node('article', undefined, 'destination-row');
+  const info = node('div', undefined, 'destination-info');
+  info.append(node('h2', name), node('p', `${bookmark ? `${connection.host}:${connection.port} · ` : 'Last used · '}${connection.nickname}`, 'hint'));
+  const actions = node('div', undefined, 'row');
+  const connect = node('button', active ? 'Open room' : bookmark ? 'Connect' : 'Reconnect', 'secondary');
+  connect.disabled = !active && connectionAvailability() === 'saving';
+  connect.setAttribute('aria-label', `${active ? 'Open room for' : 'Connect to'} ${name}`);
+  connect.addEventListener('click', () => void startConnection(connection));
+  actions.append(connect);
+  if (bookmark) {
+    const edit = node('button', 'Edit', 'quiet');
+    edit.setAttribute('aria-label', `Edit ${name}`);
+    edit.addEventListener('click', () => void editConnection(connection));
+    actions.append(edit);
+  }
+  row.append(info, actions);
+  return row;
 }
 function renderBookmarks() {
+  $('editor-connect').disabled = preferenceBusy || !preferences || connectionAvailability() !== 'ready';
   if (!preferences) return;
-  const fragment = document.createDocumentFragment();
-  for (const bookmark of preferences?.bookmarks || []) {
-    const active = connectionActive && sameDestination(bookmark, preferences.connection);
-    const row = node('article', undefined, 'destination-row');
-    const info = node('div'); info.append(node('h2', bookmark.name), node('p', `${bookmark.host}:${bookmark.port}${bookmark.channelId ? ` · Channel ${bookmark.channelId}` : ''}`, 'hint'));
-    row.append(info, node('span', bookmark.nickname, 'destination-nickname'), node('span', active ? $('connection-badge').textContent : 'Disconnected', `destination-state${active ? ' is-active' : ''}`));
-    const actions = node('div', undefined, 'row');
-    const connect = node('button', active ? connected ? 'Open console' : 'View connection' : 'Connect', 'secondary'); connect.disabled = !active && (connectionActive || !$('ts3-connect') || $('ts3-connect').disabled);
-    connect.setAttribute('aria-label', `${active ? 'Open console for' : 'Connect to'} ${bookmark.name}`);
-    connect.addEventListener('click', () => active ? navigate('console') : startConnection(bookmark));
-    const edit = node('button', 'Edit', 'quiet'); edit.setAttribute('aria-label', `Edit ${bookmark.name}`); edit.addEventListener('click', () => void editConnection(bookmark)); actions.append(connect, edit);
-    if (active) { const disconnect = node('button', 'Disconnect', 'quiet'); disconnect.addEventListener('click', () => $('ts3-disconnect').click()); actions.append(disconnect); }
-    row.append(actions); fragment.append(row);
+  const bookmarks = preferences.bookmarks;
+  const last = preferences.connection;
+  const activeBookmark = bookmarks.some(item => isActiveServer(item, item.id));
+  const recent = last && (!bookmarks.some(item => sameDestination(item, last)) || (connectionActive && !activeBookmark)) ? last : undefined;
+  const focused = document.activeElement?.dataset.serverKey;
+  const rail = document.createDocumentFragment();
+  for (const connection of recent ? [...bookmarks, recent] : bookmarks) {
+    const bookmarkId = bookmarks.includes(connection) ? connection.id : undefined;
+    const active = isActiveServer(connection, bookmarkId);
+    const name = connection.name || `${connection.host}:${connection.port}`;
+    const initials = connection.name ? connection.name.split(/\s+/).slice(0, 2).map(word => [...word][0]).join('') : connection.host.slice(0, 2);
+    const button = node('button', initials.toUpperCase(), 'rail-button');
+    button.dataset.serverKey = bookmarkId ? `bookmark:${bookmarkId}` : 'last';
+    button.title = name;
+    button.setAttribute('aria-label', `${active ? 'Open room for' : 'Connect to'} ${name}`);
+    if (active) button.setAttribute('aria-current', 'true');
+    button.disabled = !active && connectionAvailability() === 'saving';
+    button.addEventListener('click', () => void (active ? navigate('console') : startConnection(connection)));
+    rail.append(button);
   }
-  if (!fragment.childNodes.length) { const empty = node('div', undefined, 'destinations-empty'); empty.append(node('h2', 'Your next destination starts here.'), node('p', 'Save a server, nickname and optional channel. Come back to it whenever you sign in.', 'hint')); const add = node('button', 'Add your first connection'); add.addEventListener('click', () => void editConnection()); empty.append(add); fragment.append(empty); }
-  $('bookmarks').replaceChildren(fragment);
-  const last = preferences?.connection;
-  $('recent-connection').hidden = !last || preferences.bookmarks.some(item => sameDestination(item, last));
-  if (last) { const description = node('div'); description.append(node('p', 'LAST USED CONNECTION', 'eyebrow'), node('h2', `${last.host}:${last.port}`), node('p', last.nickname, 'hint')); const reconnect = node('button', connectionActive ? 'Open console' : 'Reconnect', 'secondary'); reconnect.disabled = !connectionActive && $('ts3-connect').disabled; reconnect.addEventListener('click', () => connectionActive ? navigate('console') : startConnection(last)); $('recent-connection').replaceChildren(description, reconnect); }
-  $('workspace-loading').hidden = Boolean(preferences);
-  if (connectionActive) $('preferences-status').textContent = 'One connection is active. Open its console or disconnect before connecting to another server.';
+  $('server-list').replaceChildren(rail);
+  if (focused) [...$('server-list').children].find(button => button.dataset.serverKey === focused)?.focus({ preventScroll: true });
+  const rows = bookmarks.map(connection => destinationRow(connection, { bookmark: true }));
+  if (!rows.length && !recent) {
+    const empty = node('div', undefined, 'destinations-empty settings-surface');
+    empty.append(node('h2', 'No saved servers'), node('p', 'Add a TeamSpeak server to make it available in your server list.', 'hint'));
+    rows.push(empty);
+  }
+  $('bookmarks').replaceChildren(...rows);
+  $('recent-connection').hidden = !recent;
+  $('recent-connection').replaceChildren(...(recent ? [destinationRow(recent)] : []));
+  $('workspace-loading').hidden = true;
 }
 function applyTheme() { document.documentElement.dataset.theme = theme === 'system' ? 'dark' : theme; $('theme-toggle').textContent = `Theme: ${theme}`; }
 export async function loadWorkspace(token) {
@@ -101,21 +181,24 @@ export async function loadWorkspace(token) {
   await navigate(resolvePage(location.hash), { replace: true, force: true });
   try {
     const value = await workspaceApi('/api/preferences'); if (epoch !== workspaceEpoch) return;
-    preferences = value; theme = value.theme; applyTheme(); applyConnection(page === 'connection' ? undefined : value.connection); $('profile-nickname').value = value.nickname;
-    $('bookmark-save').disabled = false; $('preferences-status').textContent = 'Your saved destinations are ready.'; renderBookmarks();
+    preferences = value; theme = value.theme; applyTheme();
+    if (page === 'connection' && !editorDirty) applyConnection();
+    $('profile-nickname').value = value.nickname;
+    $('bookmark-save').disabled = false; renderBookmarks();
   } catch (error) { if (epoch === workspaceEpoch) { $('workspace-loading').textContent = 'Destinations could not be loaded. Reload to try again.'; $('preferences-status').textContent = error.message; } }
 }
 export function resetWorkspace() {
   ++workspaceEpoch; signedIn = false; preferences = undefined; workspaceCsrf = undefined; selectedBookmark = undefined; preferenceBusy = false; editorDirty = false;
-  clearEditorSecrets(); $('connection-form').reset(); $('profile-nickname').value = ''; $('bookmarks').replaceChildren(); $('workspace-loading').hidden = false; $('workspace-loading').textContent = 'Loading your destinations…'; $('recent-connection').hidden = true;
-  $('editor-status').textContent = ''; $('preferences-status').textContent = ''; delete $('settings-dialog').dataset.bookmarkId;
+  document.querySelector('.editor-fields').disabled = false;
+  clearEditorSecrets(); activeServer = undefined; $('server-list').replaceChildren(); $('connection-form').reset(); $('profile-nickname').value = ''; $('bookmarks').replaceChildren(); $('workspace-loading').hidden = false; $('workspace-loading').textContent = 'Loading your connections…'; $('recent-connection').hidden = true; $('recent-connection').replaceChildren();
+  $('editor-status').textContent = ''; $('preferences-status').textContent = '';
   if (confirmResolve) finishConfirm(false); history.replaceState(null, '', '#connections');
 }
 async function savePreferences(value) {
   if (!preferences || preferenceBusy) throw new Error('Wait for your destinations to finish loading or saving.');
-  const epoch = workspaceEpoch; preferenceBusy = true; $('bookmark-save').disabled = true;
-  try { const result = await workspaceApi('/api/preferences', value); if (epoch !== workspaceEpoch) return; preferences = result; renderBookmarks(); return result; }
-  finally { if (epoch === workspaceEpoch) { preferenceBusy = false; $('bookmark-save').disabled = false; } }
+  const epoch = workspaceEpoch; preferenceBusy = true; $('bookmark-save').disabled = true; $('editor-connect').disabled = true;
+  try { const result = await workspaceApi('/api/preferences', value); if (epoch !== workspaceEpoch) return; preferences = result; return result; }
+  finally { if (epoch === workspaceEpoch) { preferenceBusy = false; $('bookmark-save').disabled = false; renderBookmarks(); } }
 }
 window.addEventListener('voxharbor-connection-saved', ({ detail }) => { if (!workspaceCsrf) return; preferences = detail; renderBookmarks(); });
 window.addEventListener('voxharbor-capabilities', renderBookmarks);
@@ -142,7 +225,7 @@ function renderMessages() {
   }
   list.replaceChildren(fragment);
   $('chat-empty').hidden = list.children.length > 0;
-  $('chat-empty').replaceChildren(document.createTextNode(page === 'conversation' && scope() !== 'private' ? 'Choose a participant.' : 'No messages yet.'), node('span', page === 'conversation' && scope() !== 'private' ? 'Your private conversations appear here.' : 'Your conversation starts here.'));
+  $('chat-empty').textContent = page === 'conversation' && scope() !== 'private' ? 'Choose a participant to start a conversation.' : !connected && !list.children.length ? 'Connect to a server to send messages.' : 'No messages yet.';
   list.scrollTop = pinned ? list.scrollHeight : oldScroll;
   const channel = state?.channels.find(channel => channel.id === own()?.channelId);
   const peer = state?.participants.find(client => client.id === privatePeer && (!privatePeerUid || client.uid === privatePeerUid));
@@ -151,7 +234,7 @@ function renderMessages() {
   $('message-send').disabled = $('message-input').disabled || sending;
   for (const button of document.querySelectorAll('[data-chat-scope]')) button.setAttribute('aria-pressed', String(button.dataset.chatScope === scope()));
   $('private-chat').setAttribute('aria-pressed', String(scope() === 'private'));
-  $('private-chat').textContent = scope() === 'private' && peer ? `Private · ${peer.name}` : 'Private';
+
   $('message-input').placeholder = scope() === 'private' ? `Message ${peer?.name || 'participant'}…` : scope() === 'server' ? 'Message the server…' : channel ? `Message ${channel.name}…` : 'Message this room…';
   renderThreads();
   $('poke-open').hidden = scope() !== 'private'; $('poke-open').disabled = !connected || !peer;
@@ -172,56 +255,52 @@ function openPrivate(client) {
 }
 
 function emptyRoom() {
-  const empty = node('div', undefined, 'room-empty');
-  empty.append(node('p', 'NO ROOM SELECTED', 'eyebrow'), node('h2', 'A little quieter here.'), node('p', 'Connect to your server to see rooms and people.', 'hint'));
-  const button = node('button', 'Set up a connection ↗', 'secondary'); button.addEventListener('click', () => navigate('connections')); empty.append(button);
-  $('member-list').replaceChildren(empty);
+  $('selected-channel-name').textContent = 'Current room';
+  $('channel-context').textContent = '';
+  $('selected-channel-topic').textContent = '';
+  $('mixer-count').textContent = '';
+  $('subscription-toggle').hidden = true;
+  $('member-list').replaceChildren(node('p', 'Connect to see room participants.', 'hint'));
 }
 function renderChannel() {
   renderRooms();
   if (!state) return;
   const channel = state.channels.find(channel => channel.id === own()?.channelId);
-  if (!channel) return;
-  const current = channel.id === own()?.channelId;
+  if (!channel) { emptyRoom(); return; }
   const peers = state.participants.filter(client => client.channelId === channel.id && client.id !== state.ownClientId);
   $('selected-channel-name').textContent = channel.name;
-  $('selected-channel-topic').textContent = channel.topic || (current ? 'A place to catch up. Keep it kind.' : 'Select Join channel to move here.');
-  $('channel-context').textContent = `${current ? 'Your room' : 'Channel preview'} / ${peers.length} ${peers.length === 1 ? 'other' : 'others'} / ${channel.codec === 4 || channel.codec === 5 ? 'Opus voice' : 'Unsupported audio codec'}`;
-  $('join-selected').hidden = current; $('join-selected').disabled = !connected;
+  $('selected-channel-topic').textContent = channel.topic || '';
+  $('channel-context').textContent = channel.codec === 4 || channel.codec === 5 ? 'Opus voice' : 'Unsupported audio codec';
   $('subscription-toggle').hidden = false; $('subscription-toggle').disabled = !connected;
-  $('subscription-toggle').textContent = channel.subscribed ? 'Subscribed / Unsubscribe' : 'Subscribe';
+  $('subscription-toggle').textContent = channel.subscribed ? 'Unsubscribe' : 'Subscribe';
   const fragment = document.createDocumentFragment();
-  for (const [index, client] of peers.entries()) {
+  for (const client of peers) {
     const card = node('div', undefined, 'member'); card.dataset.member = String(client.id);
     card.classList.toggle('speaking', activeSpeakers.has(client.id));
-    const top = node('div', undefined, 'member-top'); top.append(node('span', String(index + 1).padStart(2, '0'))); card.append(top);
     const baseStatus = client.awayMessage !== null && client.awayMessage !== undefined ? `Away${client.awayMessage ? ` · ${client.awayMessage}` : ''}` : client.outputMuted ? 'Output muted' : client.inputMuted ? 'Microphone muted' : 'Listening';
     const status = node('span', activeSpeakers.has(client.id) ? 'Speaking' : baseStatus, 'hint'); status.dataset.baseStatus = baseStatus;
     const info = node('div', undefined, 'member-info'); info.append(node('strong', client.name), status); card.append(info);
-    const mix = node('div', undefined, 'member-mix'); const value = Math.round(getParticipantVolume(client.id) * 100);
-    const readout = node('div'); const output = node('output', String(value), 'volume-value'); output.dataset.volumeReadout = String(client.id); output.append(node('small', 'PLAYBACK %'));
-    readout.append(output, node('p', 'Volume', 'volume-label'));
-    const fader = node('div', undefined, 'fader'); const volume = node('input'); volume.type = 'range'; volume.min = '0'; volume.max = '200'; volume.value = String(value); volume.disabled = !connected;
+    const volumeLabel = node('label', 'Volume', 'member-volume');
+    const value = Math.round(getParticipantVolume(client.id) * 100);
+    const volume = node('input'); volume.type = 'range'; volume.min = '0'; volume.max = '200'; volume.value = String(value); volume.disabled = !connected;
     volume.dataset.volumeClient = String(client.id); volume.setAttribute('aria-label', `Playback volume for ${client.name}`); volume.setAttribute('aria-valuetext', `${value} percent`);
     volume.addEventListener('input', () => setParticipantVolume(client.id, Number(volume.value) / 100));
-    const scale = node('div', undefined, 'fader-scale'); scale.setAttribute('aria-hidden', 'true'); scale.append(node('span', '200'), node('span', '100'), node('span', '0'));
-    fader.append(volume, scale); mix.append(readout, fader); card.append(mix);
+    const output = node('output', `${value}%`); output.dataset.volumeReadout = String(client.id);
+    volumeLabel.append(volume, output); card.append(volumeLabel);
     const actions = node('div', undefined, 'member-actions');
     const message = node('button', 'Message', 'quiet'); message.disabled = !connected; message.addEventListener('click', () => openPrivate(client));
     const poke = node('button', 'Poke', 'quiet'); poke.disabled = !connected; poke.addEventListener('click', () => { openPrivate(client); $('poke-open').click(); });
     actions.append(message, poke); card.append(actions); fragment.append(card);
   }
-  if (!fragment.childNodes.length) {
-    const empty = node('div', undefined, 'room-empty'); empty.append(node('p', current ? 'YOU’RE HERE' : 'ROOM PREVIEW', 'eyebrow'), node('h2', 'Room for conversation.'), node('p', 'No other visible participants in this channel.', 'hint')); fragment.append(empty);
-  }
+  if (!fragment.childNodes.length) fragment.append(node('p', 'No other visible participants.', 'hint'));
   const focused = document.activeElement?.dataset.volumeClient; const scroll = $('member-list').scrollTop;
   $('member-list').replaceChildren(fragment); $('member-list').scrollTop = scroll;
   if (focused) $('member-list').querySelector(`[data-volume-client="${focused}"]`)?.focus({ preventScroll: true });
-  $('mixer-count').textContent = `${peers.length} ${peers.length === 1 ? 'participant' : 'participants'} · Playback volume 0–200%`;
+  $('mixer-count').textContent = String(peers.length);
 }
 window.addEventListener('voxharbor-volume', ({ detail }) => {
   for (const input of document.querySelectorAll('[data-volume-client]')) if (Number(input.dataset.volumeClient) === detail.id) { input.value = String(Math.round(detail.volume * 100)); input.setAttribute('aria-valuetext', `${input.value} percent`); }
-  for (const output of document.querySelectorAll('[data-volume-readout]')) if (Number(output.dataset.volumeReadout) === detail.id) { output.replaceChildren(document.createTextNode(String(Math.round(detail.volume * 100))), node('small', 'PLAYBACK %')); }
+  for (const output of document.querySelectorAll('[data-volume-readout]')) if (Number(output.dataset.volumeReadout) === detail.id) { output.textContent = `${Math.round(detail.volume * 100)}%`; }
 });
 
 $('subscription-toggle').addEventListener('click', async () => {
@@ -232,19 +311,25 @@ $('subscription-toggle').addEventListener('click', async () => {
   finally { renderChannel(); }
 });
 $('nickname-update').addEventListener('click', async () => {
+  const session = serverEpoch;
   $('nickname-update').disabled = true;
-  try { await clientCommand({ type: 'nickname', name: $('profile-nickname').value.trim() }); $('ts3-nickname').value = $('profile-nickname').value.trim(); $('profile-status').textContent = 'Nickname updated.'; }
-  catch (error) { $('profile-status').textContent = error.message; }
-  finally { $('nickname-update').disabled = !connected; }
+  try {
+    await clientCommand({ type: 'nickname', name: $('profile-nickname').value.trim() });
+    if (session === serverEpoch) $('profile-status').textContent = 'Nickname updated.';
+  }
+  catch (error) { if (session === serverEpoch) $('profile-status').textContent = error.message; }
+  finally { if (session === serverEpoch) $('nickname-update').disabled = !connected; }
 });
 $('away-toggle').addEventListener('click', async () => {
+  const session = serverEpoch;
   $('away-toggle').disabled = true;
   try {
     if (new TextEncoder().encode($('away-message').value).length > 500) throw new Error('Keep the away message within 500 UTF-8 bytes.');
-    await clientCommand({ type: 'away', away: own()?.awayMessage === null || own()?.awayMessage === undefined, message: $('away-message').value }); $('profile-status').textContent = 'Status updated.';
+    await clientCommand({ type: 'away', away: own()?.awayMessage === null || own()?.awayMessage === undefined, message: $('away-message').value });
+    if (session === serverEpoch) $('profile-status').textContent = 'Status updated.';
   }
-  catch (error) { $('profile-status').textContent = error.message; }
-  finally { $('away-toggle').disabled = !connected; }
+  catch (error) { if (session === serverEpoch) $('profile-status').textContent = error.message; }
+  finally { if (session === serverEpoch) $('away-toggle').disabled = !connected; }
 });
 $('poke-open').addEventListener('click', () => { const peer = state?.participants.find(client => client.id === privatePeer && (!privatePeerUid || client.uid === privatePeerUid)); if (!peer) return; $('poke-recipient').textContent = peer.name; $('poke-message').value = ''; $('poke-status').textContent = ''; $('poke-dialog').showModal(); });
 $('poke-form').addEventListener('submit', async event => {
@@ -262,15 +347,15 @@ $('chat-scope').addEventListener('change', () => { $('message-status').textConte
 $('message-form').addEventListener('submit', async event => {
   event.preventDefault(); if (sending) return; const message = $('message-input').value.trim(); if (!message) return;
   if (new TextEncoder().encode(message).length > 1000) { $('message-status').textContent = 'Message is too long. Keep it within 1,000 UTF-8 bytes.'; return; }
-  const epoch = workspaceEpoch; const requestDraftKey = activeKey(); const target = scope(); const peerId = privatePeer; const peerUid = privatePeerUid; const channelId = own()?.channelId; const sender = own();
+  const epoch = workspaceEpoch; const session = serverEpoch; const requestDraftKey = activeKey(); const target = scope(); const peerId = privatePeer; const peerUid = privatePeerUid; const channelId = own()?.channelId; const sender = own();
   sending = true; $('message-send').disabled = true; $('message-status').textContent = 'Sending…';
   try {
     await clientCommand({ type: 'text_message', target, ...(target === 'channel' ? { channelId } : {}), ...(target === 'private' ? { clientId: peerId, ...(peerUid ? { clientUid: peerUid } : {}) } : {}), message });
-    if (epoch !== workspaceEpoch) return;
+    if (epoch !== workspaceEpoch || session !== serverEpoch) return;
     appendMessage({ target, peerId, peerUid, channelId, clientId: sender.id, name: sender.name, message, outgoing: true, at: Date.now() });
     drafts.delete(requestDraftKey); if (activeKey() === requestDraftKey && $('message-input').value.trim() === message) $('message-input').value = ''; $('message-status').textContent = 'Sent.';
-  } catch (error) { if (epoch === workspaceEpoch) $('message-status').textContent = error.message; }
-  finally { if (epoch === workspaceEpoch) { sending = false; renderMessages(); } }
+  } catch (error) { if (epoch === workspaceEpoch && session === serverEpoch) $('message-status').textContent = error.message; }
+  finally { if (epoch === workspaceEpoch && session === serverEpoch) { sending = false; renderMessages(); } }
 });
 
 function renderRooms() {
@@ -278,10 +363,10 @@ function renderRooms() {
   for (const channel of recentChannels(state?.channels || [], own()?.channelId, recent)) {
     const row = node('li'); const button = node('button', channel.name);
     button.setAttribute('aria-current', String(channel.id === own()?.channelId)); button.setAttribute('aria-label', `Preview channel ${channel.name}`);
-    button.append(node('span', String(state.participants.filter(client => client.channelId === channel.id).length).padStart(2, '0'), 'room-number'));
+    button.append(node('span', String(state.participants.filter(client => client.channelId === channel.id).length), 'room-number'));
     button.addEventListener('click', () => { selected = channel.id; void navigate('channels'); }); row.append(button); fragment.append(row);
   }
-  if (!fragment.childNodes.length) fragment.append(node('li', 'Connect to find your rooms.', 'hint'));
+  $('room-tabs').parentElement.hidden = !fragment.childNodes.length;
   $('room-tabs').replaceChildren(fragment);
 }
 function renderBrowser() {
@@ -294,8 +379,15 @@ function renderBrowser() {
     const people = state.participants.filter(person => person.channelId === channel.id);
     const matching = query.trim() ? people.filter(person => person.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(person => person.name).join(', ') : '';
     if (matching) text.append(node('span', `People: ${matching}`, 'hint'));
-    button.append(text, node('span', `${people.length} ${people.length === 1 ? 'person' : 'people'}${channel.passwordProtected ? ' · Password' : ''}${channel.id === own()?.channelId ? ' · You’re here' : ''}`, 'hint'));
-    button.addEventListener('click', () => { selected = channel.id; $('join-password').value = ''; $('join-status').textContent = ''; renderBrowser(); if (matchMedia('(max-width: 660px)').matches) $('channel-detail').scrollIntoView({ behavior: 'smooth', block: 'start' }); }); row.append(button); fragment.append(row);
+    button.classList.toggle('joined-channel', channel.id === own()?.channelId);
+    button.append(text, node('span', `${people.length}${channel.passwordProtected ? ' · Locked' : ''}`, 'channel-occupancy'));
+    if (channel.id === own()?.channelId) button.setAttribute('aria-current', 'location');
+    button.addEventListener('click', async () => {
+      if (page !== 'channels' && !await navigate('channels')) return;
+      selected = channel.id; $('join-password').value = ''; $('join-status').textContent = ''; renderBrowser();
+      $('channel-detail').focus({ preventScroll: true });
+      $('channel-detail').scrollIntoView({ block: 'nearest' });
+    }); row.append(button); fragment.append(row);
   }
   const focus = document.activeElement?.closest('[data-channel]')?.dataset.channel; const scroll = $('ts3-channels').scrollTop;
   $('ts3-channels').replaceChildren(fragment); $('ts3-channels').scrollTop = scroll;
@@ -309,11 +401,11 @@ function renderBrowser() {
   $('browse-participants').replaceChildren(people);
   $('join-form').hidden = !channel || channel.id === own()?.channelId; $('browse-return').hidden = !channel || channel.id !== own()?.channelId;
   $('join-password').hidden = !channel?.passwordProtected; $('join-password-label').hidden = !channel?.passwordProtected; $('join-password').required = Boolean(channel?.passwordProtected);
-  $('join-submit').disabled = !connected; $('join-name').textContent = channel?.name || '';
+  $('join-submit').disabled = !connected;
 }
 function renderThreads() {
   const fragment = document.createDocumentFragment();
-  const totalUnread = [...unread.values()].reduce((sum, count) => sum + count, 0); $('messages-nav').textContent = totalUnread ? `Messages (${totalUnread})` : 'Messages';
+  const totalUnread = [...unread.values()].reduce((sum, count) => sum + count, 0); $('messages-nav').textContent = totalUnread ? `Direct messages (${totalUnread})` : 'Direct messages';
   const peers = state?.participants.filter(person => person.id !== state.ownClientId) || [];
   for (const person of peers) { const key = person.uid || String(person.id); if (!threads.has(key)) threads.set(key, person); }
   for (const [key, person] of threads) {
@@ -331,37 +423,47 @@ function renderThreads() {
   if (page === 'conversation' && scope() !== 'private') { $('message-input').disabled = true; $('message-send').disabled = true; $('chat-context').textContent = 'Choose a participant to open a private conversation.'; }
 }
 $('direct-volume').addEventListener('input', () => { if (privatePeer) { setParticipantVolume(privatePeer, Number($('direct-volume').value) / 100); $('direct-volume-value').textContent = `${$('direct-volume').value}% / Range 0–200%`; } });
-$('ribbon-mute').addEventListener('click', () => { if ($('voice-mic').getAttribute('aria-pressed') === 'true') $('voice-mic').click(); });
 $('direct-poke').addEventListener('click', () => $('poke-open').click());
 for (const button of document.querySelectorAll('[data-return-scope]')) button.addEventListener('click', () => { $('chat-scope').value = button.dataset.returnScope; renderMessages(); void navigate('console'); });
 $('private-chat').addEventListener('click', () => { void navigate('conversation'); });
 $('channel-search').addEventListener('input', renderBrowser);
-$('join-selected').addEventListener('click', () => { selected = own()?.channelId; void navigate('channels'); });
 $('join-form').addEventListener('submit', async event => {
-  event.preventDefault(); const id = selected; let password = $('join-password').value; $('join-password').value = ''; $('join-submit').disabled = true;
-  try { await joinChannel(id, password); $('join-status').textContent = ''; await navigate('console'); }
-  catch (error) { $('join-status').textContent = error.message; }
-  finally { password = ''; $('join-submit').disabled = !connected; }
+  event.preventDefault();
+  const id = selected;
+  const session = serverEpoch;
+  let password = $('join-password').value; $('join-password').value = ''; $('join-submit').disabled = true;
+  try {
+    await joinChannel(id, password);
+    if (session === serverEpoch && page === 'channels' && selected === id) { $('join-status').textContent = ''; await navigate('console'); }
+  } catch (error) {
+    if (session === serverEpoch && selected === id) $('join-status').textContent = error.message;
+  } finally { password = ''; if (session === serverEpoch) $('join-submit').disabled = !connected; }
 });
-$('quick-connect').addEventListener('click', () => void navigate('connections'));
 $('connection-add').addEventListener('click', () => void editConnection());
+for (const button of document.querySelectorAll('[data-add-server]')) button.addEventListener('click', () => void editConnection());
 $('connection-form').addEventListener('input', () => { editorDirty = true; });
 async function saveEditor(connect) {
   if (!$('connection-form').reportValidity() || preferenceBusy) return;
-  if (connect && ($('ts3-connect').disabled || connectionActive)) { $('editor-status').textContent = 'Set up your identity and disconnect any active server before connecting.'; return; }
+  if (connect && connectionAvailability() !== 'ready') { $('editor-status').textContent = 'Set up your identity and wait for any connection to finish saving.'; return; }
   const epoch = workspaceEpoch; const id = selectedBookmark || crypto.randomUUID();
   const connectionPasswords = {}; if ($('ts3-password').value) connectionPasswords.password = $('ts3-password').value; if ($('ts3-channel-password').value) connectionPasswords.channelPassword = $('ts3-channel-password').value; if ($('bookmark-clear-passwords').checked) { connectionPasswords.password = ''; connectionPasswords.channelPassword = ''; }
   const bookmark = { id, name: $('bookmark-name').value.trim(), host: $('ts3-host').value.trim(), port: Number($('ts3-port').value), nickname: $('ts3-nickname').value.trim(), channelId: $('ts3-channel').value ? Number($('ts3-channel').value) : null };
   if ($('bookmark-passwords').checked) { if ($('ts3-password').value) bookmark.password = $('ts3-password').value; if ($('ts3-channel-password').value) bookmark.channelPassword = $('ts3-channel-password').value; }
   if ($('bookmark-clear-passwords').checked) { bookmark.password = ''; bookmark.channelPassword = ''; }
-  $('editor-status').textContent = 'Saving your destination…'; $('editor-connect').disabled = true;
+  $('editor-status').textContent = 'Saving your destination…';
+  document.querySelector('.editor-fields').disabled = true;
   try {
-    const result = await savePreferences({ ...preferences, nickname: bookmark.nickname, theme, bookmarks: [...preferences.bookmarks.filter(item => item.id !== id), bookmark] });
-    if (!result || epoch !== workspaceEpoch) return; editorDirty = false; selectedBookmark = id; clearEditorSecrets();
+    const result = await savePreferences({ ...preferences, nickname: bookmark.nickname, theme, bookmarks: selectedBookmark ? preferences.bookmarks.map(item => item.id === id ? bookmark : item) : [...preferences.bookmarks, bookmark] });
+    if (!result || epoch !== workspaceEpoch) return;
+    document.querySelector('.editor-fields').disabled = false;
+    editorDirty = false; selectedBookmark = id; clearEditorSecrets();
     $('editor-status').textContent = 'Connection saved.';
-    if (connect) await startConnection(preferences.bookmarks.find(item => item.id === id), connectionPasswords); else await navigate('connections');
+    if (connect) await startConnection(result.bookmarks.find(item => item.id === id), connectionPasswords, { reopen: false }); else await navigate('connections');
   } catch (error) { if (epoch === workspaceEpoch) $('editor-status').textContent = error.message; }
-  finally { connectionPasswords.password = ''; connectionPasswords.channelPassword = ''; bookmark.password = ''; bookmark.channelPassword = ''; if (epoch === workspaceEpoch) $('editor-connect').disabled = $('ts3-connect').disabled; }
+  finally {
+    connectionPasswords.password = ''; connectionPasswords.channelPassword = ''; bookmark.password = ''; bookmark.channelPassword = '';
+    if (epoch === workspaceEpoch) document.querySelector('.editor-fields').disabled = false;
+  }
 }
 $('connection-form').addEventListener('submit', event => { event.preventDefault(); void saveEditor(true); });
 $('bookmark-save').addEventListener('click', () => void saveEditor(false));
@@ -372,10 +474,6 @@ $('bookmark-delete').addEventListener('click', async () => {
   try { const result = await savePreferences({ ...preferences, bookmarks: preferences.bookmarks.filter(item => item.id !== id) }); if (!result) return; editorDirty = false; await navigate('connections'); }
   catch (error) { $('editor-status').textContent = error.message; }
 });
-$('mixer-layout').addEventListener('click', () => { const compact = $('mixer-layout').getAttribute('aria-pressed') !== 'true'; $('mixer-layout').setAttribute('aria-pressed', String(compact)); $('mixer-layout').textContent = compact ? 'Mixer view' : 'Compact view'; $('member-list').classList.toggle('compact-members', compact); });
-function syncAudioModes() { for (const button of document.querySelectorAll('[data-audio-mode]')) button.setAttribute('aria-pressed', String(button.dataset.audioMode === $('voice-mode').value)); }
-for (const button of document.querySelectorAll('[data-audio-mode]')) button.addEventListener('click', () => { $('voice-mode').value = button.dataset.audioMode; $('voice-mode').dispatchEvent(new Event('change')); });
-$('voice-mode').addEventListener('change', syncAudioModes); syncAudioModes();
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => $(button.dataset.close).close());
 $('message-input').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('message-send').disabled) $('message-form').requestSubmit(); } });
 $('theme-toggle').addEventListener('click', async () => { theme = themes[(themes.indexOf(theme) + 1) % themes.length]; applyTheme(); if (preferences) try { await savePreferences({ ...preferences, theme }); } catch (error) { $('notice').textContent = error.message; } });
@@ -393,11 +491,18 @@ window.addEventListener('voxharbor-connection', ({ detail }) => {
   connected = detail.state === 'connected'; connectionActive = ['connected', 'connecting', 'retrying', 'offline'].includes(detail.state);
   $('lab').dataset.connection = detail.state;
   $('connection-badge').textContent = ({connected:'Connected',connecting:'Connecting',retrying:'Reconnecting',stopped:'Offline',offline:'Network offline',failed:'Connection failed',expired:'Signed out'})[detail.state] || detail.state;
-  $('connection-badge').dataset.state = detail.state; $('ribbon-status').textContent = $('connection-badge').textContent;
-  $('session-ribbon').hidden = !connectionActive || page === 'console'; $('nickname-update').disabled = !connected; $('away-toggle').disabled = !connected;
+  $('connection-badge').dataset.state = detail.state;
+  $('nickname-update').disabled = !connected; $('away-toggle').disabled = !connected;
   if (!connected) { privatePeer = undefined; privatePeerUid = undefined; $('chat-scope').querySelector('option[value="private"]')?.remove(); if (scope() === 'private') $('chat-scope').value = 'channel'; $('message-input').value = ''; }
-  if (detail.state === 'stopped') { messages.length = 0; drafts.clear(); draftKey = undefined; threads.clear(); unread.clear(); }
-  if (['stopped','failed','expired'].includes(detail.state)) { state = undefined; selected = undefined; recent = []; emptyRoom(); $('selected-channel-name').textContent = 'Your place to talk.'; $('channel-context').textContent = 'READY WHEN YOU ARE'; $('subscription-toggle').hidden = true; }
+  if (detail.state === 'stopped') {
+    ++serverEpoch;
+    messages.length = 0; drafts.clear(); draftKey = undefined; threads.clear(); unread.clear(); sending = false;
+    previousOwnChannel = undefined; activeSpeakers.clear();
+    $('chat-scope').value = 'channel'; $('message-status').textContent = '';
+    $('join-password').value = ''; $('join-status').textContent = ''; $('channel-search').value = '';
+    $('away-message').value = ''; $('profile-status').textContent = '';
+  }
+  if (['stopped','failed','expired'].includes(detail.state)) { state = undefined; selected = undefined; recent = []; emptyRoom(); }
   renderBookmarks(); renderChannel(); renderBrowser(); renderMessages();
 });
 window.addEventListener('voxharbor-message', ({ detail }) => {
@@ -407,10 +512,21 @@ window.addEventListener('voxharbor-message', ({ detail }) => {
   appendMessage({ ...detail, peerId, peerUid, at: Date.now(), outgoing });
   if ((detail.target === 'private' || detail.target === 'poke') && scope() !== 'private') $('message-status').textContent = `New ${detail.target === 'poke' ? 'poke' : 'private message'} from ${detail.name}. Open Private to read it.`;
 });
-window.addEventListener('voxharbor-reset', () => { state = undefined; connected = false; connectionActive = false; selected = undefined; recent = []; privatePeer = undefined; privatePeerUid = undefined; previousOwnChannel = undefined; messages.length = 0; drafts.clear(); draftKey = undefined; threads.clear(); unread.clear(); sending = false; $('messages').replaceChildren(); $('message-input').value = ''; $('message-status').textContent = ''; $('channel-search').value = ''; $('away-message').value = ''; $('profile-status').textContent = ''; $('poke-message').value = ''; $('server-name').textContent = 'Your destinations'; $('session-ribbon').hidden = true; emptyRoom(); renderRooms(); renderBrowser(); renderMessages(); syncAudioModes(); for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close(); });
+window.addEventListener('voxharbor-reset', () => {
+  ++serverEpoch;
+  state = undefined; connected = false; connectionActive = false; selected = undefined; recent = []; privatePeer = undefined; privatePeerUid = undefined; previousOwnChannel = undefined;
+  messages.length = 0; drafts.clear(); draftKey = undefined; threads.clear(); unread.clear(); sending = false; activeSpeakers.clear();
+  $('chat-scope').querySelector('option[value="private"]')?.remove(); $('chat-scope').value = 'channel';
+  for (const id of ['message-input', 'channel-search', 'join-password', 'away-message', 'poke-message']) $(id).value = '';
+  for (const id of ['message-status', 'join-status', 'profile-status']) $(id).textContent = '';
+  $('server-name').textContent = 'VoxHarbor'; $('connection-badge').textContent = 'Offline'; $('lab').dataset.connection = 'stopped';
+  emptyRoom(); renderRooms(); renderBrowser(); renderMessages();
+  for (const dialog of document.querySelectorAll('dialog[open]')) if (dialog.id !== 'confirm-dialog') dialog.close();
+});
 applyTheme();
 
-const phoneLayout = matchMedia('(max-width: 660px)');
-function layoutEditorActions() { const target = phoneLayout.matches ? $('editor-mobile-actions') : $('editor-primary'); for (const element of [document.querySelector('.editor-actions'), $('editor-status'), $('native-status')]) target.append(element); }
-phoneLayout.addEventListener('change', layoutEditorActions); layoutEditorActions();
+$('room-members-toggle').addEventListener('click', () => {
+  const toggle = $('room-members-toggle');
+  toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+});
 $('direct-tools-toggle').addEventListener('click', () => { const expanded = $('direct-tools-toggle').getAttribute('aria-expanded') !== 'true'; $('direct-tools-toggle').setAttribute('aria-expanded', String(expanded)); $('direct-grid').classList.toggle('show-direct-controls', expanded); });

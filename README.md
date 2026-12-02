@@ -16,9 +16,9 @@ npm run native:build
 npm run dev
 ```
 
-Open the local address printed by the development server and create an account, or sign in as `owner` with the password from owner setup. Open **Identity** to create or import your TeamSpeak identity, then enter your server, voice port, nickname and optional channel/passwords in **Connection**. There is no built-in server or account.
+Open the local address printed by the development server and create an account, or sign in as `owner` with the password from owner setup. Open **TeamSpeak identity** to create or import your identity. Select **Add server** in the left rail and enter your server, voice port, nickname and optional channel/passwords. Click a saved server in the rail to connect. The **Connections** page also lets you edit saved servers.
 
-**Connect saves the connection encrypted on the backend first.** Reconnects send only its saved-settings ID; the backend loads the address and credentials. Bookmarks also keep credentials on the backend. Ordinary API responses redact passwords, and secrets are never stored in browser storage. Audio starts muted. Automatic recovery remembers listening; microphone recovery requires an explicit opt-in in Audio settings. Choices last for the signed-in page. See [audio behavior and connection logs](docs/AUDIO.md).
+**Connecting saves the current connection encrypted on the backend first.** Selecting another server ends the current session. Reconnects send only its saved-settings ID; the backend loads the address and credentials. Bookmarks also keep credentials on the backend. Ordinary API responses redact passwords, and secrets are never stored in browser storage. Audio starts muted. Automatic recovery remembers listening; microphone recovery requires an explicit opt-in in Audio settings. Choices last for the signed-in page. See [audio behavior and connection logs](docs/AUDIO.md).
 
 The default development memory store is volatile: accounts, identities, connections and sessions disappear when that development process stops. Configure your own Redis credentials and disable the memory-store setting for local persistence. Production always requires Redis. Keep encryption keys stable and back up your identity securely.
 

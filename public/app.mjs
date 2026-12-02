@@ -14,15 +14,14 @@ authChannel?.addEventListener('message', () => { locked(); $('notice').textConte
 $('notice-dismiss').addEventListener('click', () => { $('notice').textContent = ''; });
 new MutationObserver(() => { $('notice-toast').hidden = !$('notice').textContent; }).observe($('notice'), { childList: true, characterData: true, subtree: true });
 function authMode() {
-  $('welcome').dataset.authMode = registering ? 'register' : 'login'; $('auth-route').textContent = registering ? 'ACCOUNT / CREATE ACCOUNT' : 'ACCOUNT / SIGN IN';
-  $('auth-title').textContent = registering ? 'Your own place on the dial.' : 'Welcome back.'; $('auth-eyebrow').textContent = registering ? 'CREATE ACCOUNT' : 'SIGN IN';
+  $('auth-title').textContent = registering ? 'Create an account' : 'Sign in';
   $('auth-submit').textContent = registering ? 'Create account' : 'Sign in';
   $('auth-toggle').textContent = registering ? 'Already registered? Sign in' : 'Create an account';
   $('auth-toggle').hidden = !registrationEnabled;
   $('confirm-field').hidden = !registering; $('confirm-password').required = registering;
   $('password').autocomplete = registering ? 'new-password' : 'current-password';
   $('password').minLength = registering ? 16 : 0;
-  $('auth-hint').textContent = registering ? 'Use 16–256 characters for your password. Keep it safe; password recovery is not available yet.' : 'Your identity and saved connections belong to your account.';
+  $('auth-hint').textContent = registering ? 'Use 16–256 characters for your password. Password recovery is unavailable.' : '';
 }
 $('auth-toggle').addEventListener('click', () => { if (authBusy) return; registering = !registering; $('password').value = ''; $('confirm-password').value = ''; $('auth-status').textContent = ''; $('notice').textContent = ''; authMode(); });
 async function loadAuth() {

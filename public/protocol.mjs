@@ -9,6 +9,7 @@ let capabilities;
 let protocolLoadGeneration = 0;
 let identity;
 let connectionRequested = false;
+let connectionSavePending = false;
 let connectionGeneration = 0;
 let connected = false;
 let audio;
@@ -49,18 +50,13 @@ function sendCommand(command) {
 function audioButtons() {
   $('voice-listen').disabled = !connected;
   $('voice-mic').disabled = !connected || !audio || audio.outputMuted;
-  $('voice-listen').textContent = audio && !audio.outputMuted ? 'Stop listening' : 'Enable listening';
-  $('voice-mic').textContent = audio && !audio.muted ? 'Mute microphone' : 'Enable microphone';
+  $('voice-listen').querySelector('span').textContent = audio && !audio.outputMuted ? 'Stop listening' : 'Enable listening';
+  $('voice-mic').querySelector('span').textContent = audio && !audio.muted ? 'Mute microphone' : 'Enable microphone';
   $('voice-ptt').disabled = !audio || audio.muted || !audio.canSend || audio.mode !== 'ptt';
   $('voice-ptt').hidden = $('voice-mode').value !== 'ptt' || !audio || audio.muted;
   $('voice-transmission').hidden = !audio || audio.muted;
   const microphoneOn = Boolean(audio && !audio.muted); const listening = Boolean(audio && !audio.outputMuted);
   $('voice-mic').setAttribute('aria-pressed', String(microphoneOn)); $('voice-listen').setAttribute('aria-pressed', String(listening));
-  $('voice-heading').textContent = microphoneOn ? $('voice-transmission').classList.contains('transmitting') ? 'On air.' : 'Ready to talk.' : 'Off air.';
-  $('voice-description').textContent = microphoneOn ? 'Your microphone is ready. You control when you transmit.' : 'Your microphone is off. You choose when to join in.';
-  $('room-listening-status').textContent = listening ? 'Listening on' : 'Listening off';
-  $('ribbon-mute').hidden = !microphoneOn;
-  $('ribbon-audio').textContent = `${listening ? 'Listening on' : 'Listening off'} / ${microphoneOn ? 'Microphone enabled' : 'Microphone off'}`;
 }
 function setupAudio() {
   if (audio) return;
@@ -69,8 +65,7 @@ function setupAudio() {
   audio.addEventListener('error', event => { stopAudio(); $('voice-status').textContent = event.detail; audioButtons(); });
   audio.addEventListener('transmitting', event => {
     $('voice-transmission').textContent = event.detail.active ? '● Transmitting' : 'Microphone idle';
-    $('ribbon-audio').textContent = event.detail.active ? 'On air · Microphone transmitting' : audio && !audio.muted ? 'Microphone enabled' : 'Microphone off';
-    $('voice-transmission').classList.toggle('transmitting', event.detail.active); $('voice-heading').textContent = event.detail.active ? 'On air.' : audio && !audio.muted ? 'Ready to talk.' : 'Off air.';
+    $('voice-transmission').classList.toggle('transmitting', event.detail.active);
   });
   audio.addEventListener('speaking', event => {
     speaking = new Set(event.detail.ids);
@@ -124,19 +119,22 @@ async function request(path, input) {
   }
   return response;
 }
+export function connectionAvailability() {
+  if (!capabilities) return 'loading';
+  if (!capabilities.nativeAvailable || !capabilities.identityEncryptionConfigured) return 'unavailable';
+  if (!identity) return 'identity';
+  return connectionSavePending ? 'saving' : 'ready';
+}
 function buttons() {
   const ready = capabilities?.nativeAvailable && capabilities?.identityEncryptionConfigured;
   $('identity-create').disabled = !ready || Boolean(identity);
   $('identity-import').disabled = !ready || Boolean(identity);
   $('identity-export').disabled = !ready || !identity;
-  $('ts3-connect').disabled = !ready || !identity || connectionRequested;
-  $('ts3-disconnect').disabled = !connectionRequested;
-  for (const button of document.querySelectorAll('[data-disconnect]')) button.disabled = !connectionRequested;
+  $('ts3-disconnect').disabled = !connectionRequested || connectionSavePending;
   $('connection-requirement').hidden = Boolean(identity);
   $('identity-needed').hidden = !ready || Boolean(identity);
   $('workspace-readiness').textContent = !capabilities ? 'Loading connection capabilities…' : !ready ? 'The server connection service is unavailable. Please try again later.' : '';
   $('workspace-readiness').hidden = Boolean(ready);
-  $('editor-connect').disabled = !ready || !identity || connectionRequested;
   document.querySelector('.identity-grid').hidden = Boolean(identity);
   window.dispatchEvent(new Event('voxharbor-capabilities'));
 }
@@ -164,6 +162,7 @@ export function resetProtocol() {
   $('voice-input').value = ''; $('voice-output').value = '';
   transport?.stop('Session ended'); transport = undefined;
   connectionRequested = false;
+  connectionSavePending = false;
   identity = undefined; capabilities = undefined;
   csrf = undefined;
   $('ts3-password').value = '';
@@ -181,8 +180,7 @@ $('identity-create').addEventListener('click', async () => {
     if (generation !== protocolLoadGeneration) return;
     identity = result;
     showIdentity();
-    $('ts3-status').textContent = 'Identity encrypted and stored. The same identity will be reused.';
-  } catch (error) { if (generation === protocolLoadGeneration) { $('ts3-status').textContent = error.message; buttons(); } }
+  } catch (error) { if (generation === protocolLoadGeneration) { $('identity-status').textContent = error.message; buttons(); } }
 });
 $('identity-import').addEventListener('change', async event => {
   const generation = protocolLoadGeneration;
@@ -194,7 +192,7 @@ $('identity-import').addEventListener('change', async event => {
     const result = (await (await request('/api/identity/import', { value })).json()).identity;
     if (generation !== protocolLoadGeneration) return; identity = result;
     showIdentity();
-  } catch (error) { if (generation === protocolLoadGeneration) $('ts3-status').textContent = error.message; }
+  } catch (error) { if (generation === protocolLoadGeneration) $('identity-status').textContent = error.message; }
   finally { if (generation === protocolLoadGeneration) event.target.value = ''; }
 });
 $('identity-export').addEventListener('click', async () => {
@@ -209,7 +207,7 @@ $('identity-export').addEventListener('click', async () => {
     link.download = 'VoxHarbor-identity.ini';
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (error) { if (generation === protocolLoadGeneration) $('ts3-status').textContent = error.message; }
+  } catch (error) { if (generation === protocolLoadGeneration) $('identity-status').textContent = error.message; }
 });
 function renderState(event) {
   const previousChannel = latestState?.participants.find(client => client.id === latestState.ownClientId)?.channelId;
@@ -220,13 +218,12 @@ function renderState(event) {
   window.dispatchEvent(new CustomEvent('voxharbor-state', { detail: event }));
   window.dispatchEvent(new CustomEvent('voxharbor-protocol-diagnostic', { detail: { type: 'state', channels: event.channels.length, participants: event.participants.length, sequence: event.sequence } }));
 }
-$('ts3-connect').addEventListener('click', async () => {
-  if (connectionRequested) return;
-  const host = $('ts3-host').value.trim(); const port = Number($('ts3-port').value);
-  const nickname = $('ts3-nickname').value.trim();
-  if (!/^[a-zA-Z0-9.-]{1,253}$/.test(host) || !Number.isInteger(port) || port < 1024 || port > 65535 || !nickname) {
-    $('native-status').textContent = 'Enter a server hostname, a port from 1024 to 65535, and your nickname.'; return;
-  }
+export async function connectTo({ host, port, nickname, channelId, bookmarkId }, { password, channelPassword } = {}) {
+  if (connectionAvailability() !== 'ready') return;
+  if (connectionRequested) transport?.stop();
+  volumes.clear();
+  latestState = undefined;
+  $('ts3-state-summary').textContent = '';
   if (!transport) transport = new ProtocolConnection({
     url: `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/ts3`,
     session: async ({ signal }) => {
@@ -251,13 +248,13 @@ $('ts3-connect').addEventListener('click', async () => {
       const messages = {
         stopped: 'Disconnected. Microphone and listening are off.',
         connecting: status ? `Connection: ${status.replaceAll('_', ' ')}…` : 'Opening authenticated protocol transport…',
-        connected: 'Connected through the full TeamSpeak client protocol.',
+        connected: '',
         retrying: `Reconnecting in ${Math.ceil((delay || 0) / 1000)} seconds. Audio will resume according to your reconnect choices.`,
         offline: 'Network offline. Reconnection will resume when the network returns.',
         failed: errorMessages[code] || 'Automatic recovery stopped. Check the connection error, then connect again.',
         expired: 'Session expired or was signed out.',
       };
-      $('ts3-status').textContent = messages[state] || state;
+      $('ts3-status').textContent = messages[state] ?? state;
     },
     event: message => {
       if (message instanceof ArrayBuffer) { audio?.receive(message); return; }
@@ -283,12 +280,8 @@ $('ts3-connect').addEventListener('click', async () => {
     },
   });
   const generation = ++connectionGeneration;
-  const input = { host, port, nickname, channelId: $('ts3-channel').value ? Number($('ts3-channel').value) : null };
-  if ($('ts3-password').value) input.password = $('ts3-password').value;
-  if ($('ts3-channel-password').value) input.channelPassword = $('ts3-channel-password').value;
-  if ($('settings-dialog').dataset.bookmarkId) input.bookmarkId = $('settings-dialog').dataset.bookmarkId;
-  if ($('connection-clear-passwords').checked) { input.password = ''; input.channelPassword = ''; }
-  for (const id of ['ts3-password', 'ts3-channel-password']) { $(id).value = ''; } $('connection-clear-passwords').checked = false;
+  const input = { host, port, nickname, channelId, bookmarkId, password, channelPassword };
+  connectionSavePending = true;
   connectionRequested = true; buttons();
   $('ts3-status').textContent = 'Saving encrypted connection settings…';
   window.dispatchEvent(new CustomEvent('voxharbor-connection', { detail: { state: 'connecting' } }));
@@ -304,9 +297,11 @@ $('ts3-connect').addEventListener('click', async () => {
     $('ts3-status').textContent = error.message;
     $('native-status').textContent = error.message;
     window.dispatchEvent(new CustomEvent('voxharbor-connection', { detail: { state: 'failed' } }));
-  } finally { input.password = ''; input.channelPassword = ''; }
-
-});
+  } finally {
+    input.password = ''; input.channelPassword = '';
+    if (generation === connectionGeneration) { connectionSavePending = false; buttons(); }
+  }
+}
 window.addEventListener('offline', () => transport?.offline());
 window.addEventListener('online', () => transport?.online());
 
@@ -384,6 +379,7 @@ window.addEventListener('blur', releaseTalk);
 document.addEventListener('visibilitychange', () => { if (document.hidden) { audioRecovery.clear(); audio?.mute(); audioButtons(); } });
 navigator.mediaDevices?.addEventListener('devicechange', () => { audioRecovery.clear(); audio?.mute(); audioButtons(); void devices().catch(() => {}); });
 $('ts3-disconnect').addEventListener('click', () => {
+  if (connectionSavePending) return;
   ++connectionGeneration; connectionRequested = false; buttons();
   transport?.stop();
 });
