@@ -24,12 +24,10 @@ jobs:
           - platform: linux
             runner: ubuntu-latest
             toolchain: production
-            node: '22.x'
             rust: '1.96.0'
           - platform: linux
             runner: ubuntu-latest
             toolchain: latest
-            node: 'lts/*'
             rust: stable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: package.json
           check-latest: true
           cache: npm
       - name: Install locked dependencies
@@ -91,7 +89,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 'lts/*'
+          node-version-file: package.json
           check-latest: true
           cache: npm
       - name: Skip superseded commits
@@ -118,7 +116,6 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
           PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
-          VERCEL_CLI_USE_NATIVE_BINARY: '0'
         run: node scripts/deploy-ci.mjs
       - name: Verify live release and authentication gates
         if: steps.current.outputs.deploy == 'true'

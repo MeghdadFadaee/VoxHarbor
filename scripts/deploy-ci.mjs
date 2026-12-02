@@ -47,8 +47,8 @@ export async function deploy(env = process.env) {
   const directory = await packageSource('deployment');
   const output = await new Promise((resolve, reject) => {
     let stdout = '';
-    const child = spawn('npx', ['--yes', 'vercel@65.9.0', 'deploy', '--prod', '--yes', '--no-wait'], {
-      cwd: directory, env: { ...env, VERCEL_CLI_USE_NATIVE_BINARY: '0' }, stdio: ['ignore', 'pipe', 'inherit'],
+    const child = spawn('npx', ['--yes', 'vercel@68.2.0', 'deploy', '--prod', '--yes', '--no-wait'], {
+      cwd: directory, env, stdio: ['ignore', 'pipe', 'inherit'],
     });
     const timer = setTimeout(() => {
       child.kill('SIGTERM');

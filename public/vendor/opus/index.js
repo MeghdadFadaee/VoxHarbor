@@ -46,6 +46,7 @@ const DEFAULT_CHANNELS = 2;
 const DEFAULT_FRAME_DURATION_MS = 20;
 const MAX_PACKET_DURATION_MS = 120;
 const DEFAULT_MAX_PACKET_BYTES = 4000;
+const MIN_I32 = -0x8000_0000;
 const MAX_I32 = 0x7fff_ffff;
 const DEFAULT_SAMPLE_RATE = 48_000;
 const DECODER_INTEGER_CTL_REQUESTS = new Set(Object.values(DecoderCtl));
@@ -110,6 +111,31 @@ export async function getPacketInfo(packet, options = {}) {
         module._free(packetPtr);
     }
 }
+class WasmBuffer {
+    module;
+    #bytes = 0;
+    #ptr = 0;
+    constructor(module) {
+        this.module = module;
+    }
+    ensure(requiredBytes) {
+        if (this.#ptr !== 0 && this.#bytes >= requiredBytes) {
+            return this.#ptr;
+        }
+        const nextPtr = checkedMalloc(this.module, requiredBytes);
+        this.free();
+        this.#ptr = nextPtr;
+        this.#bytes = requiredBytes;
+        return this.#ptr;
+    }
+    free() {
+        if (this.#ptr !== 0) {
+            this.module._free(this.#ptr);
+        }
+        this.#ptr = 0;
+        this.#bytes = 0;
+    }
+}
 class WasmOpusEncoder {
     application;
     channels;
@@ -117,18 +143,18 @@ class WasmOpusEncoder {
     sampleRate;
     #freed = false;
     #module;
-    #packetBytes = 0;
-    #packetPtr = 0;
-    #pcmBytes = 0;
-    #pcmPtr = 0;
+    #packet;
+    #pcm;
     #ptr;
     constructor(module, options) {
         this.#module = module;
+        this.#packet = new WasmBuffer(module);
+        this.#pcm = new WasmBuffer(module);
         this.application = options.application;
         this.channels = options.channels;
         this.frameSize = options.frameSize;
         this.sampleRate = options.sampleRate;
-        const errorPtr = module._malloc(4);
+        const errorPtr = checkedMalloc(module, 4);
         try {
             const ptr = module._oc_create_encoder(options.sampleRate, options.channels, options.application, errorPtr);
             const error = module.HEAP32[errorPtr >> 2] ?? 0;
@@ -176,8 +202,8 @@ class WasmOpusEncoder {
         }
         const maxPacketBytes = options.maxPacketBytes ?? DEFAULT_MAX_PACKET_BYTES;
         validateIntegerRange(maxPacketBytes, 1, MAX_I32, "maxPacketBytes");
-        const pcmPtr = this.#ensurePcmBytes(pcmBytes.byteLength);
-        const packetPtr = this.#ensurePacketBytes(maxPacketBytes);
+        const pcmPtr = this.#pcm.ensure(pcmBytes.byteLength);
+        const packetPtr = this.#packet.ensure(maxPacketBytes);
         this.#module.HEAPU8.set(pcmBytes, pcmPtr);
         const encodedBytes = this.#module._oc_encode(this.#ptr, pcmPtr, frameSize, packetPtr, maxPacketBytes);
         if (encodedBytes < 0) {
@@ -195,8 +221,8 @@ class WasmOpusEncoder {
         }
         const maxPacketBytes = options.maxPacketBytes ?? DEFAULT_MAX_PACKET_BYTES;
         validateIntegerRange(maxPacketBytes, 1, MAX_I32, "maxPacketBytes");
-        const pcmPtr = this.#ensurePcmBytes(pcm.byteLength);
-        const packetPtr = this.#ensurePacketBytes(maxPacketBytes);
+        const pcmPtr = this.#pcm.ensure(pcm.byteLength);
+        const packetPtr = this.#packet.ensure(maxPacketBytes);
         this.#module.HEAPF32.set(pcm, pcmPtr >> 2);
         const encodedBytes = this.#module._oc_encode_float(this.#ptr, pcmPtr, frameSize, packetPtr, maxPacketBytes);
         if (encodedBytes < 0) {
@@ -213,7 +239,7 @@ class WasmOpusEncoder {
     encoderCtl(request, value) {
         this.#assertLive();
         validateInteger(request, "request");
-        validateInteger(value, "value");
+        validateIntegerRange(value, MIN_I32, MAX_I32, "value");
         if (!ENCODER_INTEGER_CTL_REQUESTS.has(request)) {
             throw new RangeError("encoderCtl only supports integer setter requests");
         }
@@ -280,7 +306,8 @@ class WasmOpusEncoder {
         if (this.#freed) {
             return;
         }
-        this.#freeScratch();
+        this.#packet.free();
+        this.#pcm.free();
         this.#module._oc_destroy_encoder(this.#ptr);
         this.#freed = true;
     }
@@ -297,42 +324,6 @@ class WasmOpusEncoder {
             throw createOpusError(this.#module, code, operation);
         }
     }
-    #ensurePacketBytes(requiredBytes) {
-        if (this.#packetPtr !== 0 && this.#packetBytes >= requiredBytes) {
-            return this.#packetPtr;
-        }
-        const nextPtr = checkedMalloc(this.#module, requiredBytes);
-        if (this.#packetPtr !== 0) {
-            this.#module._free(this.#packetPtr);
-        }
-        this.#packetPtr = nextPtr;
-        this.#packetBytes = requiredBytes;
-        return this.#packetPtr;
-    }
-    #ensurePcmBytes(requiredBytes) {
-        if (this.#pcmPtr !== 0 && this.#pcmBytes >= requiredBytes) {
-            return this.#pcmPtr;
-        }
-        const nextPtr = checkedMalloc(this.#module, requiredBytes);
-        if (this.#pcmPtr !== 0) {
-            this.#module._free(this.#pcmPtr);
-        }
-        this.#pcmPtr = nextPtr;
-        this.#pcmBytes = requiredBytes;
-        return this.#pcmPtr;
-    }
-    #freeScratch() {
-        if (this.#packetPtr !== 0) {
-            this.#module._free(this.#packetPtr);
-        }
-        if (this.#pcmPtr !== 0) {
-            this.#module._free(this.#pcmPtr);
-        }
-        this.#packetPtr = 0;
-        this.#packetBytes = 0;
-        this.#pcmPtr = 0;
-        this.#pcmBytes = 0;
-    }
 }
 class WasmOpusDecoder {
     channels;
@@ -340,17 +331,17 @@ class WasmOpusDecoder {
     sampleRate;
     #freed = false;
     #module;
-    #packetBytes = 0;
-    #packetPtr = 0;
-    #pcmBytes = 0;
-    #pcmPtr = 0;
+    #packet;
+    #pcm;
     #ptr;
     constructor(module, options) {
         this.#module = module;
+        this.#packet = new WasmBuffer(module);
+        this.#pcm = new WasmBuffer(module);
         this.channels = options.channels;
         this.maxFrameSize = options.maxFrameSize;
         this.sampleRate = options.sampleRate;
-        const errorPtr = module._malloc(4);
+        const errorPtr = checkedMalloc(module, 4);
         try {
             const ptr = module._oc_create_decoder(options.sampleRate, options.channels, errorPtr);
             const error = module.HEAP32[errorPtr >> 2] ?? 0;
@@ -367,7 +358,7 @@ class WasmOpusDecoder {
         this.#assertLive();
         const frameSize = this.#resolveDecodeFrameSize(packet, options);
         const pcmBytes = frameSize * this.channels * 2;
-        const pcmPtr = this.#ensurePcmBytes(pcmBytes);
+        const pcmPtr = this.#pcm.ensure(pcmBytes);
         const { packetLength, packetPtr } = this.#copyPacket(packet, options.decodeFec);
         const decodedSamples = this.#module._oc_decode(this.#ptr, packetPtr, packetLength, pcmPtr, frameSize, options.decodeFec ? 1 : 0);
         if (decodedSamples < 0) {
@@ -380,7 +371,7 @@ class WasmOpusDecoder {
         this.#assertLive();
         const frameSize = this.#resolveDecodeFrameSize(packet, options);
         const pcmBytes = frameSize * this.channels * 4;
-        const pcmPtr = this.#ensurePcmBytes(pcmBytes);
+        const pcmPtr = this.#pcm.ensure(pcmBytes);
         const { packetLength, packetPtr } = this.#copyPacket(packet, options.decodeFec);
         const decodedSamples = this.#module._oc_decode_float(this.#ptr, packetPtr, packetLength, pcmPtr, frameSize, options.decodeFec ? 1 : 0);
         if (decodedSamples < 0) {
@@ -404,7 +395,7 @@ class WasmOpusDecoder {
     decoderCtl(request, value) {
         this.#assertLive();
         validateInteger(request, "request");
-        validateInteger(value, "value");
+        validateIntegerRange(value, MIN_I32, MAX_I32, "value");
         if (!DECODER_INTEGER_CTL_REQUESTS.has(request)) {
             throw new RangeError("decoderCtl only supports integer setter requests");
         }
@@ -417,7 +408,8 @@ class WasmOpusDecoder {
         if (this.#freed) {
             return;
         }
-        this.#freeScratch();
+        this.#packet.free();
+        this.#pcm.free();
         this.#module._oc_destroy_decoder(this.#ptr);
         this.#freed = true;
     }
@@ -439,45 +431,9 @@ class WasmOpusDecoder {
         if (packet.byteLength === 0) {
             throw new RangeError("packet must not be empty; use null or decodePacketLoss() for PLC");
         }
-        const packetPtr = this.#ensurePacketBytes(packet.byteLength);
+        const packetPtr = this.#packet.ensure(packet.byteLength);
         this.#module.HEAPU8.set(packet, packetPtr);
         return { packetLength: packet.byteLength, packetPtr };
-    }
-    #ensurePacketBytes(requiredBytes) {
-        if (this.#packetPtr !== 0 && this.#packetBytes >= requiredBytes) {
-            return this.#packetPtr;
-        }
-        const nextPtr = checkedMalloc(this.#module, requiredBytes);
-        if (this.#packetPtr !== 0) {
-            this.#module._free(this.#packetPtr);
-        }
-        this.#packetPtr = nextPtr;
-        this.#packetBytes = requiredBytes;
-        return this.#packetPtr;
-    }
-    #ensurePcmBytes(requiredBytes) {
-        if (this.#pcmPtr !== 0 && this.#pcmBytes >= requiredBytes) {
-            return this.#pcmPtr;
-        }
-        const nextPtr = checkedMalloc(this.#module, requiredBytes);
-        if (this.#pcmPtr !== 0) {
-            this.#module._free(this.#pcmPtr);
-        }
-        this.#pcmPtr = nextPtr;
-        this.#pcmBytes = requiredBytes;
-        return this.#pcmPtr;
-    }
-    #freeScratch() {
-        if (this.#packetPtr !== 0) {
-            this.#module._free(this.#packetPtr);
-        }
-        if (this.#pcmPtr !== 0) {
-            this.#module._free(this.#pcmPtr);
-        }
-        this.#packetPtr = 0;
-        this.#packetBytes = 0;
-        this.#pcmPtr = 0;
-        this.#pcmBytes = 0;
     }
     #resolveDecodeFrameSize(packet, options) {
         const frameSize = packet === null || options.decodeFec
@@ -550,6 +506,10 @@ function normalizeEncoderOptions(options) {
     const sampleRate = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
     const channels = options.channels ?? DEFAULT_CHANNELS;
     validateCodecOptions({ channels, sampleRate });
+    const application = options.application ?? Application.Audio;
+    if (!Object.values(Application).includes(application)) {
+        throw new RangeError("application must be Application.Voip, Application.Audio, or Application.RestrictedLowDelay");
+    }
     const frameSize = options.frameSize ?? samplesForDuration(sampleRate, DEFAULT_FRAME_DURATION_MS);
     validateEncodeFrameSize(frameSize, sampleRate, "frameSize");
     if (options.maxBandwidth !== undefined) {
@@ -564,7 +524,7 @@ function normalizeEncoderOptions(options) {
         throw new RangeError("signal must be Signal.Auto, Signal.Voice, or Signal.Music");
     }
     return {
-        application: options.application ?? Application.Audio,
+        application,
         bitrate: normalizeBitrate(options.bitrate ?? 64_000),
         channels,
         complexity,
@@ -608,7 +568,7 @@ function normalizeBitrate(bitrate) {
     if (bitrate === Bitrate.Auto || bitrate === Bitrate.Max) {
         return bitrate;
     }
-    validatePositiveInteger(bitrate, "bitrate");
+    validateIntegerRange(bitrate, 1, MAX_I32, "bitrate");
     return bitrate;
 }
 function validateBandwidth(bandwidth, name) {
@@ -644,11 +604,6 @@ function validateFrameSizeForDurations(frameSize, sampleRate, name, durationsMs)
 function validateInteger(value, name) {
     if (!Number.isInteger(value)) {
         throw new RangeError(`${name} must be an integer`);
-    }
-}
-function validatePositiveInteger(value, name) {
-    if (!Number.isInteger(value) || value <= 0) {
-        throw new RangeError(`${name} must be a positive integer`);
     }
 }
 function validateIntegerRange(value, min, max, name) {

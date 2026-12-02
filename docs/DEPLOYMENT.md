@@ -1,6 +1,6 @@
 # Deploying an operator-hosted instance
 
-Use your own Vercel project and Redis REST integration. The application targets Node.js 22, Linux native execution, and a finite Function lifetime. This is experimental; verify the deployed account rather than assuming every platform configuration works.
+Use your own Vercel project and Redis REST integration. The application targets Node.js 26 LTS, Linux native execution, and a finite Function lifetime. This is experimental; verify the deployed account rather than assuming every platform configuration works.
 
 ## Private deployment settings
 
@@ -22,7 +22,7 @@ Do not enable `ALLOW_LOCAL_MEMORY_STORE` in production. There is no TeamSpeak ho
 1. Configure the required private variables. Keep them out of source, issue reports and logs.
 2. Run `npm ci`, `npm run check`, `npm test` and `npm run deployment:package` locally.
 3. Upload the printed clean source folder to your intended Vercel project. Do not upload the working directory or connect a private evidence folder.
-4. Use framework **Other**, Node **22**, and the `vercel.json` build command. The pinned native adapter is built with Cargo's lockfile and packaged for Linux; never upload a local macOS binary.
+4. Use framework **Other** and the `vercel.json` build command. Vercel selects Node.js 26 from `package.json`. The pinned native adapter is built with Cargo's lockfile and packaged for Linux; never upload a local macOS binary.
 5. Confirm startup and account isolation on the real URL. Register or sign in, create/import an identity once, then enter and connect to a server you are authorized to use.
 6. Confirm the same UID and saved connection survive reload and redeployment. Test audio only in an appropriate authorized channel with consenting participants.
 

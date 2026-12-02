@@ -16,7 +16,7 @@ export function inspectContent(path, bytes, privateValues = []) {
   if (/^\s*identity\s*=\s*["']?[A-Za-z0-9+/]{40,}/m.test(text)) findings.add('identity-export');
   // Upstream crypto tests contain intentional published fixtures. Local-value matching still applies there.
   if (!path.startsWith('native/vendor/') && /-----BEGIN (?:EC |RSA |OPENSSH )?PRIVATE KEY-----/.test(text)) findings.add('private-key');
-  const publishedCodec = path === 'public/vendor/opus/generated/libopus.generated.mjs' && createHash('sha256').update(bytes).digest('hex') === '0041fc800ccd26f56b27eaeb1834c8c6854e5167d48cd628a4f98ec5b590c6f1';
+  const publishedCodec = path === 'public/vendor/opus/generated/libopus.generated.mjs' && createHash('sha256').update(bytes).digest('hex') === '1f76829582c5bd882c323a5e9427f3e905fbda22ef328736c07e3a9a155f4250';
   if (!path.startsWith('native/vendor/') && !publishedCodec && /\/Users\/[^/\s]+\//.test(text)) findings.add('personal-filesystem-path');
   if (/https:\/\/[a-z0-9-]+-[a-z0-9]{9}-[a-z0-9-]+\.vercel\.app/i.test(text)) findings.add('private-deployment-url');
   return [...findings].map(rule => ({ path, rule }));

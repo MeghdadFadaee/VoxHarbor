@@ -6,7 +6,7 @@ A self-hosted TeamSpeak 3 web client with private user accounts. Anyone can regi
 
 ## Run locally
 
-Requires Node.js 22, npm and a Rust toolchain for the native adapter.
+Requires Node.js 26 LTS, npm and a Rust toolchain for the native adapter.
 
 ```sh
 npm ci

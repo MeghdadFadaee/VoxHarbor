@@ -8,16 +8,16 @@ Pull requests run secret-free verification on GitHub-hosted Ubuntu with two tool
 
 | Toolchain | Node.js | Rust |
 | --- | --- | --- |
-| Production | Latest Node.js 22 patch | 1.96.0, matching the Vercel native build |
-| Latest | Latest LTS (`lts/*`, currently 26) | Latest stable (currently 1.99.1) |
+| Production | Latest Node.js 26 patch | 1.96.0, matching the Vercel native build |
+| Latest | Latest Node.js 26 patch | Latest stable |
 
-Each job installs locked npm dependencies, builds the native adapter and browser codec, checks syntax, runs the complete test suite, audits public source and verifies clean deployment packaging. Building before tests enables the real native identity tests instead of silently skipping them. Latest-toolchain jobs test upgrade compatibility; the application's declared production runtime remains Node.js 22.
+Each job installs locked npm dependencies, builds the native adapter and browser codec, checks syntax, runs the complete test suite, audits public source and verifies clean deployment packaging. Building before tests enables the real native identity tests. The latest-toolchain job checks compatibility with stable Rust, and CI and Vercel both read the Node.js version from `package.json`.
 
-Fork pull requests receive no Vercel credentials. The workflow uses `pull_request`. Official `actions/checkout` v7.0.1 and `actions/setup-node` v7.1.0 are pinned to release commit IDs. Node patches, latest LTS, stable Rust and hosted runner images resolve at execution time; action commit pins and the Vercel CLI version are updated explicitly. Superseded verification jobs are canceled. Rust dependency downloads and compiled outputs are cached separately by operating system, architecture, exact compiler version and dependency lockfile. The first run builds from scratch; subsequent runs can reuse compatible cached work.
+Fork pull requests receive no Vercel credentials. The workflow uses `pull_request`. Official `actions/checkout` v7.0.1 and `actions/setup-node` v7.1.0 are pinned to release commit IDs. Node patches, stable Rust and hosted runner images resolve at execution time. Action commit pins and the Vercel CLI version are updated explicitly. Superseded verification jobs are canceled. Rust dependency downloads and compiled outputs are cached separately by operating system, architecture, exact compiler version and dependency lockfile. The first run builds from scratch; subsequent runs can reuse compatible cached work.
 
 A push to `main`, or a manual run on `main`, deploys only after both verification jobs succeed. The production job has read-only repository permissions, uses the `production` environment and serializes deployments without interrupting an active release. It checks the current main SHA before upload and skips superseded commits.
 
-The deployment job runs on the latest Node.js LTS and uses the pinned official Vercel CLI 65.9.0 with the configured existing team/project IDs. It uploads only the audited folder returned by `deployment:package`. Vercel builds the Linux native executable remotely using its existing production configuration. No application environment values are pulled into GitHub; no local binaries, identity files or private development evidence are uploaded. The CLI token is supplied through the environment, not printed or embedded in a command argument.
+The deployment job uses Node.js 26 and the pinned official Vercel CLI 68.2.0 with the configured existing team/project IDs. It uploads only the audited folder returned by `deployment:package`. Vercel builds the Linux native executable remotely using its existing production configuration. No application environment values are pulled into GitHub; no local binaries, identity files or private development evidence are uploaded. The CLI token is supplied through the environment, not printed or embedded in a command argument.
 
 Upload returns immediately with a deployment URL. The workflow then polls Vercel every ten seconds, reports progress, and stops immediately on blocked, failed or canceled states. Upload is limited to three minutes and readiness polling to twelve minutes. A timeout does not cancel the remote deployment; inspect it before uploading again.
 

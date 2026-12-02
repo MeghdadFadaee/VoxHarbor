@@ -44,7 +44,7 @@ Application compute belongs in the operator's Vercel deployment, with durable op
 | `public/voice*.mjs`, `public/audio-recovery.mjs`, `public/jitter-buffer.mjs` | Capture/playback, Opus workers/worklets and audio recovery |
 | `tests/`, `scripts/` | Automated tests, synthetic fixtures, development and packaging utilities |
 
-Use the existing vanilla HTML/CSS/browser ES module stack and Node.js 22 backend. Match nearby JavaScript conventions: `.mjs`, two-space indentation, single quotes and semicolons. Follow existing Rust conventions. Keep protocol logic separate from interface rendering. TeamSpeak channel ordering uses the preceding sibling ID; reuse `public/channel-order.mjs` instead of sorting the order field as a numeric rank. Preserve third-party licenses and record vendor patches explicitly.
+Use the existing vanilla HTML/CSS/browser ES module stack and the Node.js version declared in `package.json`. Match nearby JavaScript conventions: `.mjs`, two-space indentation, single quotes and semicolons. Follow existing Rust conventions. Keep protocol logic separate from interface rendering. TeamSpeak channel ordering uses the preceding sibling ID; reuse `public/channel-order.mjs` instead of sorting the order field as a numeric rank. Preserve third-party licenses and record vendor patches explicitly.
 
 ## Account, storage and privacy invariants
 
