@@ -24,4 +24,4 @@ Statuses distinguish implemented code, observed private-deployment results and p
 | Rich profiles, icons, avatars, badges | Planned |
 | Video, screen sharing, newer protocols / proprietary accounts | Separate investigation; no compatibility claim |
 
-A custom client grants no additional server privileges. No control is represented as verified merely because it builds or passes a simulated fixture. The [implementation plan](../IMPLEMENTATION_PLAN.md) remains unfinished.
+A custom client grants no additional server privileges. No control is represented as verified merely because it builds or passes a simulated fixture. See [capabilities and requirements](CAPABILITIES_AND_REQUIREMENTS.md) for the remaining work.

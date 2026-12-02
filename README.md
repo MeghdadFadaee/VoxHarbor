@@ -48,7 +48,7 @@ Tests use synthetic secrets, local sockets and fixtures. They do not connect to 
 
 Implemented: registration/login, account-isolated HTTP/WebSocket access, encrypted identities/settings/bookmarks, live channel/participant state and search, channel movement, nickname/away/subscription controls, typed text/poke actions, experimental Opus/PTT/VAD and bounded automatic recovery. Server permissions apply; a private server denied messaging during verification, so successful live messaging remains unverified.
 
-Pending: administration and detailed permissions, file transfer, whisper, richer profiles, history, concurrent servers, and broader hardware/browser testing. The [implementation plan](IMPLEMENTATION_PLAN.md) remains open.
+Pending: administration and detailed permissions, file transfer, whisper, richer profiles, history, concurrent servers, and broader hardware/browser testing. See [capabilities and requirements](docs/CAPABILITIES_AND_REQUIREMENTS.md).
 
 ## Public source and licensing
 
